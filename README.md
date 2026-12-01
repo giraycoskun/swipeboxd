@@ -12,7 +12,7 @@
 > [!IMPORTANT]
 > **This is Swipeboxd — a personal fork of
 > [Messer Swipe](https://github.com/jakobbjelver/messer-swipe).** It is not the original project.
-> Giray runs it for his own viewing: the additions here are a **data source picker** at sign-in, a
+> Giray runs it for his own viewing at **[swipeboxd.vps.giraycoskun.dev](https://swipeboxd.vps.giraycoskun.dev/)**: the additions here are a **data source picker** at sign-in, a
 > **Letterboxd watchlist** source that needs only a public watchlist username (no API keys), and
 > **movie-themed avatars** instead of profile-picture uploads. Everything else tracks upstream so
 > `main` can be fast-forwarded from it — upstream's architecture, docs and release notes below
@@ -58,6 +58,8 @@ image](docs/maintaining.md#publish-a-swipeboxd-image) and use that image instead
 `AUTH_SECRET` is generated on first boot and stored beside the database when unset; set it explicitly if
 you run more than one replica. For HTTPS set `USE_SECURE_COOKIES=true` and `APP_PUBLIC_URL` to the
 hostname that serves the app — it drives canonical URLs, the OG image, `robots.txt` and secure cookies.
+
+This fork's own hosted instance runs at **[swipeboxd.vps.giraycoskun.dev](https://swipeboxd.vps.giraycoskun.dev/)**.
 
 A hosted demo of **upstream** runs at **[swipe.messer.wtf](https://swipe.messer.wtf)** in TMDB mode. One-click deploy to
 Vercel: [clone with the Turso integration](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fjakobbjelver%2Fmesser-swipe&env=PROVIDER,TMDB_ACCESS_TOKEN,USE_SECURE_COOKIES&envDefaults=%7B%22PROVIDER%22%3A%22tmdb%22%2C%22USE_SECURE_COOKIES%22%3A%22true%22%7D&project-name=messer-swipe).
