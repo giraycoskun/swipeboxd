@@ -1,0 +1,78 @@
+name: Test Komodo deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Redeploy the configured stack after the connection check
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: komodo-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+
+      - name: Check Komodo and optionally deploy
+        env:
+          KOMODO_URL: ${{ vars.KOMODO_URL }}
+          KOMODO_STACK: ${{ vars.KOMODO_STACK }}
+          KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
+          KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
+          RUN_DEPLOY: ${{ inputs.deploy }}
+        shell: bash
+        run: |
+          : "${KOMODO_URL:?Set the KOMODO_URL Actions variable}"
+          : "${KOMODO_STACK:?Set the KOMODO_STACK Actions variable}"
+          : "${KOMODO_API_KEY:?Set the KOMODO_API_KEY Actions secret}"
+          : "${KOMODO_API_SECRET:?Set the KOMODO_API_SECRET Actions secret}"
+
+          komodo() {
+            curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
+              -H 'Content-Type: application/json' \
+              -H "X-Api-Key: ${KOMODO_API_KEY}" \
+              -H "X-Api-Secret: ${KOMODO_API_SECRET}" \
+              --data "$2" "${KOMODO_URL%/}/$1"
+          }
+
+          stack=$(jq -cn --arg stack "$KOMODO_STACK" '{type:"GetStack",params:{stack:$stack}}')
+          komodo read "$stack" | jq -e '.name | strings | length > 0' >/dev/null
+          echo 'Tailscale connection, Komodo credentials, and stack access verified.'
+          if [[ "$RUN_DEPLOY" != true ]]; then exit 0; fi
+
+          deploy=$(jq -cn --arg stack "$KOMODO_STACK" '{type:"DeployStack",params:{stack:$stack}}')
+          update=$(komodo execute "$deploy")
+          id=$(jq -er '._id["$oid"] | strings | select(test("^[a-fA-F0-9]{24}$"))' <<< "$update")
+          echo "Komodo deployment update: $id"
+          query=$(jq -cn --arg id "$id" '{type:"GetUpdate",params:{id:$id}}')
+
+          # A successful HTTP response can mean the deploy was only queued.
+          for (( i=0; i<120; i++ )); do
+            if jq -e '.status == "Complete"' <<< "$update" >/dev/null; then
+              if jq -e '.success == true' <<< "$update" >/dev/null; then
+                echo 'Komodo reported a successful deployment.'
+                exit 0
+              fi
+              echo "Komodo deployment failed. See update $id in Komodo." >&2
+              exit 1
+            fi
+            sleep 5
+            update=$(komodo read "$query")
+          done
+          echo "Timed out waiting for update $id. Check Komodo before retrying." >&2
+          exit 1

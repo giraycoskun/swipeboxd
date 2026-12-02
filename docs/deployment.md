@@ -144,6 +144,14 @@ fails the run unless `/api/version` on the VPS answers the new version.
 No deploy variables configured? The deploy job skips and the image is simply
 published — update by hand with `docker compose pull && docker compose up -d`.
 
+### Test a Komodo-managed deployment
+
+Use the **Test Komodo deployment** workflow in GitHub Actions once it is on the default branch. The default run checks Tailscale connectivity, Komodo API authentication, and access to the configured stack without changing it. Enable **deploy** only when you intend to redeploy that stack; the job waits for the result and reports a Komodo update ID.
+
+- Set `KOMODO_URL` (a tailnet-reachable Komodo Core URL) and `KOMODO_STACK` (stack name or ID) as repository Actions variables. Use HTTPS where available. Set `KOMODO_API_KEY`, `KOMODO_API_SECRET`, `TS_OAUTH_CLIENT_ID`, and `TS_AUDIENCE` as Actions secrets. The Tailscale federated identity must allow this workflow's ref, and `tag:ci` must be allowed to reach the Komodo Core port. Use a Komodo service user scoped to the test stack.
+- **Dev:** keep the stack in Komodo, sourcing `dev`, building on the LAN and exposing it only on the LAN. The GitHub release workflow is not needed for this stack.
+- **Prod:** use the GHCR image and enable Komodo's **Auto Pull** on the stack so `DeployStack` pulls before updating it. A stack pinned to an older image tag will keep using that tag until you update its configuration. This manual test does not replace the SSH job on release tags or build/publish an image.
+
 ## 6. Day two
 
 - **Backups**: everything lives in `/opt/swipeboxd/data` (SQLite + the auth
