@@ -4,8 +4,9 @@ name: tests
 # required check branch protection and the Dependabot auto-merge already wait for.
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
