@@ -165,3 +165,9 @@ export const agentAudit = sqliteTable("AgentAudit", {
 
 export type AgentAudit = InferSelectModel<typeof agentAudit>;
 export type NewAgentAudit = InferInsertModel<typeof agentAudit>;
+
+export const dailyUsage = sqliteTable("DailyUsage", {
+  day: text("day").primaryKey(),
+  swipes: integer("swipes").notNull().default(0),
+  rooms: integer("rooms").notNull().default(0),
+});

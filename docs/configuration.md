@@ -143,6 +143,7 @@ IMAGE_TIMEOUT_MS=12000                       # Per-image timeout; a timed-out im
 | `JELLYFIN_ADMIN_USERNAME` |  | - | Jellyfin-specific admin username [^2] |
 | `EMBY_ADMIN_USERNAME` |  | - | Emby-specific admin username [^2] |
 | `PLEX_ADMIN_USERNAME` |  | - | Plex-specific admin username [^2] |
+| `SWIPEBOXD_ADMIN_SECRET` |  | Off | Random password (at least 32 characters) for the [private monitoring board](#private-monitoring). Separate from provider admin access and `AUTH_SECRET`. |
 | `X_FRAME_OPTIONS` |  | `DENY` | Security header: X-Frame-Options |
 | `CSP_FRAME_ANCESTORS`|  | `none` | Security header: Content-Security-Policy frame-ancestors |
 | `ALLOW_PRIVATE_PROVIDER_URLS` |  | `false` | Allow private/LAN provider URLs for BYOP user inputs |
@@ -159,6 +160,13 @@ IMAGE_TIMEOUT_MS=12000                       # Per-image timeout; a timed-out im
 [^2]: Only applicable for providers with authentication (Jellyfin, Plex, Emby). Admin role ownership is tracked per-provider. Defaults to the first user of that provider that logs in (if supported), or matching env vars. Admin capabilities are disabled for providers without built-in authentication (like TMDB).
 
  = Required conditionally
+
+## Private monitoring
+
+Generate a separate random password with `openssl rand -hex 32`, set `SWIPEBOXD_ADMIN_SECRET` in the deployment's `.env`, and restart the app. If you use a custom Compose file, pass the variable into the container too. Visit `/admin` (or `/swipe/admin` if that's your base path) over **HTTPS**. The browser prompts for username `admin` and the generated password, independent of your media provider login. Keep this page on a trusted network if possible, and don't put the password in the URL. An unset or too-short secret disables the board and new usage collection.
+
+- **Swipes saved** counts new like/pass rows, not duplicate submissions or undo actions. **Group sessions created** counts explicit room creations, not TMDB's automatically created login rooms. The board refreshes every 30 seconds and shows both totals for the last 7 and 30 days and 3, 6, and 12 months. Usage only stores two aggregate counters per UTC day; there is no backfill. New activity prunes totals older than 12 months.
+- **Online** counts signed-in participants with a visible app tab in the past two minutes. Rooms count when at least one member is online. Presence is approximate, in memory only, and local to the Node process; it is not an instance-wide count on a multi-worker or serverless deployment.
 
 ## Two provider modes
 

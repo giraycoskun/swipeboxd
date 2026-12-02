@@ -11,6 +11,7 @@ import { ConfigService } from "./config-service";
 import { logger } from "@/lib/logger";
 import { encryptValue, getGuestLendingSecret } from "@/lib/security/crypto";
 import { config } from "@/lib/config";
+import { recordUsage } from "@/lib/server/usage";
 
 export class WatchlistMismatchError extends Error {}
 
@@ -55,6 +56,7 @@ export class SessionService {
       settings: settings ? JSON.stringify(settings) : null,
     });
 
+    await recordUsage("rooms");
     await EventService.emit(EVENT_TYPES.SESSION_UPDATED, code);
     return code;
   }
@@ -399,6 +401,7 @@ export class SessionService {
           }
           throw e;
         }
+        await recordUsage("swipes");
       }
 
       if (sessionCode && !isMatch) {
@@ -445,6 +448,7 @@ export class SessionService {
           }
           throw e;
         }
+        await recordUsage("swipes");
       }
     }
 

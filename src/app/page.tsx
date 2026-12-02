@@ -8,15 +8,32 @@ import {
 } from "@phosphor-icons/react/dist/ssr";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/animate-ui/components/animate/tabs";
 import { SettingsSidebar } from "@/components/home/SettingsSidebar";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { TabsContents } from "@/components/animate-ui/primitives/animate/tabs";
 import { cn } from "@/lib/utils";
 import { DynamicBackground } from "@/components/deck/DynamicBackground";
+import { apiClient } from "@/lib/api-client";
+import { useSession } from "@/hooks/api/use-session";
 
 export default function Home() {
 
   const [tab, setTab] = useState("swipe");
+  const { data: session } = useSession();
+
+  useEffect(() => {
+    if (!session?.presenceEnabled) return;
+    const heartbeat = () => {
+      if (document.visibilityState === "visible") void apiClient.post("/api/presence").catch(() => {});
+    };
+    heartbeat();
+    const timer = window.setInterval(heartbeat, 45_000);
+    document.addEventListener("visibilitychange", heartbeat);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", heartbeat);
+    };
+  }, [session?.presenceEnabled, session?.code]);
 
   useHotkeys("1", () => setTab("swipe"), []);
   useHotkeys("2", () => setTab("likes"), []);

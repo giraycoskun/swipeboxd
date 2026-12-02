@@ -20,12 +20,13 @@ export function useUpdates() {
     const { openMovie } = useMovieDetail();
     const { basePath } = useRuntimeConfig();
     const pathname = usePathname();
-    const isLoginPage = pathname === `${basePath}/login` || pathname === '/login';
-    const { data: session, isError, error } = useSession({ enabled: !isLoginPage });
+    const sessionlessPage = pathname === '/login' || pathname === `${basePath}/login` ||
+        pathname === '/admin' || pathname === `${basePath}/admin`;
+    const { data: session, isError, error } = useSession({ enabled: !sessionlessPage });
     const router = useRouter();
     
     useEffect(() => {
-        if (isError) {
+        if (!sessionlessPage && isError) {
             const errData = (error as any)?.response?.data;
             if (errData?.error === "guest_kicked") {
                 toast.error("Session ended", {
@@ -36,9 +37,9 @@ export function useUpdates() {
                 router.push(`${basePath}/login`);
             }
         }
-    }, [isError, error, router, queryClient]);
+    }, [sessionlessPage, isError, error, router, queryClient, basePath]);
 
-    const sessionCode = session?.code;
+    const sessionCode = sessionlessPage ? null : session?.code;
     const userId = session?.userId;
 
     const invalidateSessionDeck = React.useCallback((code: string) => {

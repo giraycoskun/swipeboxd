@@ -13,6 +13,7 @@ import { db, sessions, userProfiles, sessionMembers } from "@/lib/db";
 import { eq } from "drizzle-orm";
 import { logger } from "@/lib/logger";
 import { handleApiError } from "@/lib/api-utils";
+import { adminSecret } from "@/lib/server/admin-secret";
 
 export async function POST(request: NextRequest) {
   const cookieStore = await cookies();
@@ -138,6 +139,7 @@ export async function GET() {
     effectiveUserId,
     isGuest: !!session.user.isGuest,
     isAdmin: await AuthService.isAdmin(session.user.Id, session.user.Name, activeProvider, !!session.user.isGuest),
+    presenceEnabled: !!adminSecret(),
     hostUserId,
     filters,
     settings,

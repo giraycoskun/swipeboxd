@@ -30,6 +30,7 @@ export interface SessionStatus {
   effectiveUserId: string;
   isGuest: boolean;
   isAdmin: boolean;
+  presenceEnabled?: boolean;
   hostUserId: string | null;
   filters: Filters | null;
   settings: SessionSettings | null;

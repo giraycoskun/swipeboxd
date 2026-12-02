@@ -5,6 +5,7 @@ import { getSessionOptions } from "@/lib/session";
 import { SessionData } from "@/types";
 import { config as appConfig } from "@/lib/config";
 import { LEGACY_SESSION_COOKIE, SESSION_COOKIE } from "@/lib/constants";
+import { adminSecret, hasAdminCredentials } from "@/lib/server/admin-secret";
 
 export async function proxy(request: NextRequest) {
   const { search } = request.nextUrl;
@@ -63,6 +64,19 @@ export async function proxy(request: NextRequest) {
     `frame-ancestors ${cspFrameAncestors}`,
   ].join("; ");
   response.headers.set("Content-Security-Policy", csp);
+
+  if (pathname === "/admin") {
+    const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
+    if (!adminSecret()) return new NextResponse(null, { status: 404, headers });
+    if (!hasAdminCredentials(request.headers.get("authorization"))) {
+      return new NextResponse("Admin credentials required", {
+        status: 401,
+        headers: { ...headers, "WWW-Authenticate": 'Basic realm="Swipeboxd Admin", charset="UTF-8"' },
+      });
+    }
+    for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+    return response;
+  }
 
   // The Messer UI sink is a build artifact, not a user surface: open in dev, and in production only
   // when MESSER_SINK_PUBLIC=1 (used by `messer check` against a deployed build).
