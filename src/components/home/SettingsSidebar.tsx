@@ -51,8 +51,11 @@ export function SettingsSidebar() {
 
     useHotkeys("s, ,", () => setOpen(prev => !prev), []);
 
-    const { basePath, provider: runtimeProvider, capabilities } = useRuntimeConfig();
+    const { basePath, provider: runtimeProvider, capabilities: runtimeCapabilities } = useRuntimeConfig();
     const { data: sessionStatus } = useSession();
+    // With a provider picker, the runtime config describes the default provider, not the signed-in
+    // one. A Letterboxd session on a Jellyfin-default instance must not inherit Jellyfin's admin panel.
+    const capabilities = sessionStatus?.capabilities ?? runtimeCapabilities;
 
     const handleLogout = async () => {
         try {
