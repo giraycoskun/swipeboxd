@@ -138,15 +138,22 @@ jobs:
           esac
 
           komodo() {
-            curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
+            local out
+            if ! out=$(curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 30 \
               -H 'Content-Type: application/json' \
               -H "X-Api-Key: ${KOMODO_API_KEY}" \
               -H "X-Api-Secret: ${KOMODO_API_SECRET}" \
-              --data "$2" "${KOMODO_URL%/}/$1"
+              --data "$2" "${KOMODO_URL%/}/$1"); then
+              printf '%s\n' "$out" >&2
+              return 1
+            fi
+            printf '%s\n' "$out"
           }
 
+          echo "Reading $resource_type $resource_name"
           resource=$(komodo read "$(jq -cn --arg type "$read_type" --argjson params "$read_params" '{$type,$params}')")
           tag_ids=$(jq -c '.tags // []' <<< "$resource")
+          echo 'Listing Komodo tags'
           all_tags=$(komodo read '{"type":"ListTags","params":{"query":null}}')
           tag_names=$(jq -cn --argjson ids "$tag_ids" --argjson all "$all_tags" \
             '[ $ids[] as $id | $all[] | select((._id["$oid"] // ._id) == $id) | .name ]')
@@ -163,5 +170,6 @@ jobs:
             end')
           payload=$(jq -cn --arg type "$resource_type" --arg id "$resource_name" --argjson tags "$tags" \
             '{type:"UpdateResourceMeta",params:{target:{type:$type,id:$id},tags:$tags}}')
+          echo "Writing $badge to $resource_type $resource_name"
           komodo write "$payload" >/dev/null
           echo "Tagged $resource_type $resource_name with $badge"
