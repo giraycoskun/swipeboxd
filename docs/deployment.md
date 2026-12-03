@@ -132,7 +132,7 @@ The tag run publishes the version tag and `:latest` from the same multi-arch man
 
 ### Test a Komodo-managed deployment
 
-In **Test Komodo deployment**, select `dev` or `production` to check connectivity, authentication, and resource access without changing anything. The automated jobs poll `GetUpdate` until `RunBuild` or `DeployStack` finishes successfully and log the update ID. For dev, confirm the separate automatic Deploy update in Komodo and test the Tailscale-only app; build success alone does not prove redeploy success. For production, inspect **Compose Pull** and **Compose Up**, then check `/api/version` on the production host for the release tag without the leading `v`.
+In **Test Komodo deployment**, select `dev` or `production` to check connectivity, authentication, and resource access without changing anything. The automated jobs poll `GetUpdate` until `RunBuild` or `DeployStack` finishes successfully and log the update ID. After success, they set the running-version tag on the target resource — `prod-<release tag>` on the production Stack, `dev-<package version>` on the dev Build — replacing only the previous version badge and preserving other tags. For dev, confirm the separate automatic Deploy update in Komodo and test the Tailscale-only app; build success alone does not prove redeploy success. For production, inspect **Compose Pull** and **Compose Up**, then check `/api/version` on the production host for the release tag without the leading `v`.
 
 ## 6. Day two
 
