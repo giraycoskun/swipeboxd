@@ -121,10 +121,10 @@ jobs:
           : "${KOMODO_API_SECRET:?Set the KOMODO_API_SECRET Actions secret}"
           case "$TARGET" in
             dev)
-              resource_type=Build
+              resource_type=Deployment
               resource_name=swipeboxd-dev
-              read_type=GetBuild
-              read_params=$(jq -cn --arg build swipeboxd-dev '{build:$build}')
+              read_type=GetDeployment
+              read_params=$(jq -cn --arg deployment swipeboxd-dev '{deployment:$deployment}')
               badge="dev-$(jq -er '.version' package.json)"
               ;;
             production)
