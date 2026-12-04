@@ -47,6 +47,39 @@ execute() {
   printf '%s\n' "$update"
 }
 
+tag_resource() {
+  local kind=$1 selector=$2
+  local current catalog names wanted missing name tags id
+  current=$(komodo read "Get$kind" "$selector")
+  catalog=$(komodo read ListTags '{}')
+  names=$(jq -cn --arg target "$target" --arg commit "commit-$sha" \
+    --arg version "release-$version" '
+      [$target, "github", $commit] + if $target == "prod" then [$version] else [] end
+    ')
+  missing=$(jq -r --argjson names "$names" '$names - map(.name) | .[]' <<< "$catalog")
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    komodo write CreateTag "$(jq -cn --arg name "$name" '{$name}')" >/dev/null ||
+      komodo read GetTag "$(jq -cn --arg tag "$name" '{$tag}')" >/dev/null
+  done <<< "$missing"
+  catalog=$(komodo read ListTags '{}')
+  wanted=$(jq -ce --argjson names "$names" '
+    [ .[] | select(.name as $name | $names | index($name)) | ._id["$oid"] ]
+    | select(length == ($names | length))
+  ' <<< "$catalog")
+  # Keep operator tags and replace the labels that identify the deployed revision.
+  tags=$(jq -cn --argjson catalog "$catalog" --argjson current "$(jq -c '.tags // []' <<< "$current")" \
+    --argjson wanted "$wanted" '
+      ($catalog | map(select(.name | test("^(commit-[0-9a-f]{40}|release-v[0-9].*)$")) | ._id["$oid"])) as $managed
+      | (($current - $managed) + $wanted | unique)
+    ')
+  id=$(jq -er '._id["$oid"]' <<< "$current")
+  komodo write UpdateResourceMeta "$(jq -cn --arg type "$kind" --arg id "$id" \
+    --argjson tags "$tags" '{target:{$type,$id},$tags}')" >/dev/null
+  komodo read "Get$kind" "$selector" |
+    jq -e --argjson wanted "$wanted" '($wanted - (.tags // [])) == []' >/dev/null
+}
+
 is_current_dev() {
   local head
   head=$(git ls-remote --exit-code origin refs/heads/dev) || return 2
@@ -110,6 +143,12 @@ for attempt in {1..36}; do
   if container=$(komodo read InspectStackContainer "$inspect" 2>/dev/null) &&
     jq -e --arg image "$image" '.Config.Image == $image and
       .State.Running == true and .State.Health.Status == "healthy"' <<< "$container" >/dev/null; then
+    status='Healthy (Komodo tag update failed)'
+    printf "\nImage: `%s`\n\n" "$image" >> "$GITHUB_STEP_SUMMARY"
+    tag_resource Stack "$selector"
+    if [[ "$target" == dev ]]; then
+      tag_resource Build "$build"
+    fi
     status=Healthy
     exit 0
   fi
