@@ -1,13 +1,15 @@
-name: Publish Swipeboxd Image
+name: Deploy
 
 on:
   push:
     branches: [dev]
-    tags: ['v*-swipeboxd.*']
+    tags: ['v*.*.*']
 
-# Serialize production releases so :latest cannot move during a deploy.
+permissions:
+  contents: read
+
 concurrency:
-  group: swipeboxd-publish-${{ github.ref_type }}
+  group: deploy-${{ github.ref_type == 'tag' && 'prod' || 'dev' }}
   cancel-in-progress: false
 
 env:
@@ -15,48 +17,52 @@ env:
   IMAGE_NAME: giraycoskun/swipeboxd
 
 jobs:
-  test:
-    if: github.repository == 'giraycoskun/swipeboxd' && !github.event.deleted
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
-
-  deploy-dev:
-    name: Run the Komodo development build
-    needs: test
-    if: github.ref == 'refs/heads/dev'
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/komodo-smoke.yml
-    with:
-      target: dev
-    secrets: inherit
-
   validate-release:
-    name: Verify version tag is on main
-    if: github.repository == 'giraycoskun/swipeboxd' && !github.event.deleted && github.ref_type == 'tag'
+    if: github.repository == 'giraycoskun/swipeboxd' && github.ref_type == 'tag' && !github.event.deleted
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Check version tag and main ancestry
+      - name: Require a semantic release tag on main
         run: |
-          if [[ ! $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+-swipeboxd\.[0-9]+$ || ${#GITHUB_REF_NAME} -gt 128 ]]; then
-            echo 'Use a version tag such as v2.8.0-swipeboxd.1.' >&2
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Use a release tag such as v1.2.3.'
             exit 1
           fi
-          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo 'The version tag must point to a commit already merged into main.' >&2
-            exit 1
-          fi
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
 
-  # Build natively and push by digest; neither build moves a published tag.
+  test:
+    if: always() && github.repository == 'giraycoskun/swipeboxd' && !github.event.deleted && (github.ref == 'refs/heads/dev' || needs.validate-release.result == 'success')
+    needs: validate-release
+    uses: ./.github/workflows/ci.yml
+
+  deploy-dev:
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.ref == 'refs/heads/dev' }}
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+      - name: Deploy through Komodo
+        env:
+          KOMODO_URL: ${{ vars.KOMODO_URL }}
+          KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
+          KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
+        run: .github/scripts/komodo-deploy.sh dev
+
   build:
     name: Build image (${{ matrix.platform }})
+    if: github.ref_type == 'tag'
     needs: [test, validate-release]
     strategy:
       fail-fast: false
@@ -115,9 +121,11 @@ jobs:
           retention-days: 1
 
   # Publish only after both platform builds succeed.
-  merge:
+  publish:
     name: Publish multi-arch manifest
     needs: build
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -138,6 +146,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create and push multi-arch manifest
+        id: manifest
         working-directory: /tmp/digests
         run: |
           image="$REGISTRY/$IMAGE_NAME"
@@ -145,15 +154,29 @@ jobs:
           for digest in *; do
             sources+=("$image@sha256:$digest")
           done
-          docker buildx imagetools create --tag "$image:$GITHUB_REF_NAME" --tag "$image:latest" "${sources[@]}"
+          docker buildx imagetools create --tag "$image:$GITHUB_REF_NAME" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "$image:$GITHUB_REF_NAME" --format '{{json .Manifest}}' | jq -er '.digest')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-  deploy:
-    name: Pull from GHCR and deploy with Komodo
-    needs: merge
+  deploy-prod:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/komodo-smoke.yml
-    with:
-      target: production
-    secrets: inherit
+    steps:
+      - uses: actions/checkout@v4
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+      - name: Deploy through Komodo
+        env:
+          KOMODO_URL: ${{ vars.KOMODO_URL }}
+          KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
+          KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
+          IMAGE_DIGEST: ${{ needs.publish.outputs.digest }}
+        run: .github/scripts/komodo-deploy.sh prod
