@@ -1,0 +1,11 @@
+services:
+  swipeboxd:
+    image: ${IMAGE_REF:?Set IMAGE_REF to the Komodo build image}
+    pull_policy: never
+    restart: unless-stopped
+    env_file:
+      - /opt/stacks/swipeboxd-dev/.env
+    ports:
+      - "127.0.0.1:14321:4321"
+    volumes:
+      - /opt/stacks/swipeboxd-dev/data:/app/data
