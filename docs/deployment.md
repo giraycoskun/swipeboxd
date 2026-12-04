@@ -137,7 +137,12 @@ commit into `main`. GitHub validates the tag and ancestry, runs CI, and
 publishes the image before connecting to Komodo. The deploy job pins
 `swipeboxd-prod` to the tagged Compose commit and published image digest.
 Both jobs wait for Komodo execution and Docker health checks, then record the
-environment, commit, version and result in the workflow summary.
+environment, commit, version and result in the workflow summary. The summary includes the exact image reference.
+
+After the health check passes, Komodo adds `dev` or `prod`, `github`, and
+`commit-<full SHA>` to the Stack. Production also gets `release-<tag>`.
+The development Build gets the same dev tags. Each rollout replaces the
+previous commit and release tags and preserves other resource tags.
 
 Configure the dev Build and both Stacks in Komodo. Existing host assignments
 determine placement. A local development image requires the Builder and dev
