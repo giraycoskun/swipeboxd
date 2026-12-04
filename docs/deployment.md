@@ -3,15 +3,13 @@
 The target shape: an **Oracle Cloud free-tier compute instance** (the Always Free
 `A1.Flex` ARM shape is plenty — this app idles near zero) running one Docker
 container behind **Caddy** for HTTPS, with Komodo managing deployment. Dev is a
-separate, Tailscale-only Komodo deployment.
+separate, Tailscale-only Komodo Stack.
 
 The pipeline:
 
 ```
-dev push → GitHub CI passes → Tailscale → Komodo RunBuild → Redeploy on Build
-main push → CI only
-release tag on main → CI and tag validation → GitHub builds amd64+arm64 and publishes to GHCR
-                                            → Tailscale → Komodo DeployStack pulls :latest
+dev push → GitHub CI → Tailscale → Komodo Build at tested SHA → DeployStack
+release tag on main → validate → GitHub CI → publish to GHCR → Tailscale → DeployStack by digest
 ```
 
 Tests, typecheck, lint, and the fixture-driven browser checks run on PRs and gate both deployment paths. The separate Docker smoke test runs on qualifying `main` pushes or on demand; it does not publish an image or deploy.
@@ -64,7 +62,7 @@ As `deploy`, create `/opt/swipeboxd/compose.yaml` — start from
 ```yaml
 services:
   messer-swipe:
-    image: ghcr.io/giraycoskun/swipeboxd:latest   # Komodo pulls this tag on every production deploy
+    image: ghcr.io/giraycoskun/swipeboxd:latest
     container_name: messer-swipe
     restart: unless-stopped
     environment:
@@ -121,18 +119,41 @@ port 4321 in both firewalls instead. The app works over plain HTTP; only
 
 ## 5. Wire up the automatic deploy
 
-1. In Komodo, use the existing resources:
-   - **Dev Build `swipeboxd-dev`**: builds the `dev` branch on the configured builder. Its linked Deployment `swipeboxd-dev` must already be running with **Redeploy on Build** enabled. Keep dev reachable over Tailscale only, with separate app data from production.
-   - **Production Stack `swipeboxd`**: use `ghcr.io/giraycoskun/swipeboxd:latest`, enable **Auto Pull**, and leave **Run Build** and **Auto Update** off. Auto Pull fetches the image during the explicit `DeployStack` request; Auto Update would deploy independently of GitHub. If GHCR is private, give the stack pull access.
-2. In GitHub **Settings → Secrets and variables → Actions**, set `KOMODO_URL` to the tailnet-reachable Komodo Core HTTPS URL. Set `KOMODO_API_KEY`, `KOMODO_API_SECRET`, `TS_OAUTH_CLIENT_ID`, and `TS_AUDIENCE` as secrets. Give the Komodo service user **Execute** on the dev Build and production Stack, and access to read their updates. It does not need global admin or direct Execute access on the dev Deployment.
-3. Allow Tailscale `tag:ci` to reach only the Komodo Core port it needs. The GitHub federated credential must trust `repo:giraycoskun/swipeboxd:ref:refs/heads/dev` and the release tag refs (`repo:giraycoskun/swipeboxd:ref:refs/tags/<tag>` with the default GitHub OIDC subject). If it restricts `job_workflow_ref`, allow `.github/workflows/komodo-smoke.yml` on those refs. The manual check also needs trust on the branch you select, normally `main`.
-4. Protect `main` with a required PR, review, and CI. Test dev before merging. To release, create and push a new `v*-swipeboxd.*` version tag on the intended commit **after** it is merged into `main`. The tag must point to a commit that contains this release workflow: GitHub loads workflows from the tagged commit.
+Komodo runs both environments as Docker Compose Stacks. The GitHub Actions
+workflow is `.github/workflows/deploy.yml`.
 
-The tag run publishes the version tag and `:latest` from the same multi-arch manifest. It only calls `DeployStack` if publication succeeds. There is no SSH deployment job. Keep duplicate Komodo push, webhook, or image triggers off if GitHub should be the sole production trigger.
+| Environment | Trigger | Compose file | Image |
+| --- | --- | --- | --- |
+| Development | Push to `dev` | `compose.dev.yaml` | Local Komodo build tagged with the commit hash and `-dev` |
+| Production | Push `vX.Y.Z` from `main` history | `compose.prod.yaml` | Release tag on GHCR with the image digest pinned |
 
-### Test a Komodo-managed deployment
+A dev push runs CI before joining the tailnet. The deployment job confirms the
+tested commit is still at the tip of `dev`, pins the `swipeboxd-dev` Build to it
+and waits for the build to finish. It checks the branch tip again before
+deploying the `swipeboxd-dev` Stack.
 
-In **Test Komodo deployment**, select `dev` or `production` to check connectivity, authentication, and resource access without changing anything. The automated jobs poll `GetUpdate` until `RunBuild` or `DeployStack` finishes successfully and log the update ID. For dev, confirm the separate automatic Deploy update in Komodo and test the Tailscale-only app; build success alone does not prove redeploy success. For production, inspect **Compose Pull** and **Compose Up**, then check `/api/version` on the production host for the release tag without the leading `v`.
+For production, push a new version tag after merging the intended release
+commit into `main`. GitHub validates the tag and ancestry, runs CI, and
+publishes the image before connecting to Komodo. The deploy job pins
+`swipeboxd-prod` to the tagged Compose commit and published image digest.
+Both jobs wait for Komodo execution and Docker health checks, then record the
+environment, commit, version and result in the workflow summary.
+
+Configure the dev Build and both Stacks in Komodo. Existing host assignments
+determine placement. A local development image requires the Builder and dev
+Stack to use the same Docker engine. Keep production registry pull access in
+Komodo and disable Git webhooks, image polling and automatic updates for these
+Stacks. Runtime env files and data live on their assigned hosts under
+`/opt/stacks/swipeboxd-dev` and `/opt/stacks/swipeboxd`.
+
+Set the Actions variable `KOMODO_URL` to the tailnet HTTPS endpoint.
+The deploy jobs use `TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE` with Tailscale
+workload identity federation, and `KOMODO_API_KEY` and `KOMODO_API_SECRET` to
+authenticate to Komodo. Allow the federated identity to join as `tag:ci` from
+this repository's `dev` ref and release tag refs. If the identity checks
+`job_workflow_ref`, allow `.github/workflows/deploy.yml`. Give the Komodo
+service user Write on the Build and on both Stacks for the update and deploy
+requests, with permission to inspect containers.
 
 ## 6. Day two
 
@@ -140,7 +161,7 @@ In **Test Komodo deployment**, select `dev` or `production` to check connectivit
   secret + the agent token). `cp` or `rsync` it somewhere off the box; SQLite
   is hot-copy-safe while the app runs.
 - **Logs**: `docker compose logs -f messer-swipe`; `docker exec messer-swipe messer-swipe status --human` for a health summary.
-- **Updates**: after dev verification and an approved merge, push a new release tag on `main`. If only the Komodo job failed, fix its configuration before retrying and confirm no newer release has moved `:latest`.
+- **Updates**: after dev verification and an approved merge, push a new release tag on `main`. If only the Komodo job failed, fix its configuration before retrying the failed deploy job.
 - **Oracle idle-reclaim**: Always Free A1 instances that idle under a tiny CPU
   threshold for 7 days *may* be reclaimed. This app is idle by design — if the
   instance matters, keep a small load or convert to Pay-As-You-Go (still free
