@@ -108,6 +108,9 @@ const waitDeck = async (page, timeout = 45000) => {
 
 const login = async (page, name) => {
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded" });
+  const createSession = page.getByRole("button", { name: "Create a session" });
+  await createSession.waitFor({ timeout: 60000 });
+  await createSession.click();
   const input = page.locator('input[placeholder="Display name"]');
   const submit = page.locator("button[type=submit]");
   await input.waitFor({ timeout: 60000 });

@@ -71,6 +71,10 @@ const main = async () => {
   const page = await ctx.newPage();
 
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded" });
+  const createSession = page.getByRole("button", { name: "Create a session" });
+  if (await createSession.waitFor({ timeout: 15000 }).then(() => true).catch(() => false)) {
+    await createSession.click();
+  }
   // Plex signs in through plex.tv, so there is no username/password form to drive. The same
   // endpoint accepts the account token as the password, and `page.request` shares the browser
   // context's cookie jar — so the session lands in the browser either way.

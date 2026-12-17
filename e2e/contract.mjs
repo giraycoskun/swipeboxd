@@ -97,6 +97,15 @@ const luminance = (rgb) => {
 
 const login = async (page, base) => {
   await page.goto(`${base}/login`, { waitUntil: "domcontentloaded" });
+  const createSession = page.getByRole("button", { name: "Create a session" });
+  const joinSession = page.getByRole("button", { name: "Join a session" });
+  await createSession.waitFor({ timeout: 30000 });
+  check("first entry offers create or join", await createSession.isVisible() && await joinSession.isVisible());
+  await joinSession.click();
+  const bringData = page.getByRole("switch", { name: "Bring my own data source" });
+  check("join entry asks for a code with optional own data source", await bringData.isVisible() && await page.locator("#session-code").isVisible());
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await createSession.click();
   const source = page.getByRole("combobox", { name: "Data source" });
   const submit = page.locator("button[type=submit]");
   if (await source.count()) {

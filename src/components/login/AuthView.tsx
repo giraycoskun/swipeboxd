@@ -1,18 +1,14 @@
 import { useState } from "react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Button } from "@/components/ui/button";
 
-import { Label } from "@/components/ui/label";
 import { CardDescription } from "@/components/ui/card";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Warning,
 } from "@phosphor-icons/react/dist/ssr";
 import { ProviderType } from "@/lib/providers/types";
-import { ProfileAvatarPicker } from "../profile/ProfileAvatarPicker";
-import type { MovieAvatarId } from "@/lib/movie-avatars";
 import {
   ArrowSquareOut,
   Copy,
@@ -114,33 +110,26 @@ interface AuthViewProps {
   setUsername: (val: string) => void;
   password: string;
   setPassword: (val: string) => void;
-  guestName: string;
-  setGuestName: (val: string) => void;
-  guestSessionCode: string;
-  setGuestSessionCode: (val: string) => void;
   loading: boolean;
   handleLogin: (e: React.FormEvent) => void;
-  handleGuestLogin: (e: React.FormEvent) => void;
   startQuickConnect: () => void;
   qcCode: string | null;
   copied: boolean;
   copyToClipboard: () => void;
   setQcCode: (val: string | null) => void;
-  sessionCodeParam: string | null;
   hasQuickConnect: boolean;
   /** Only true when Quick Connect is the alternative door — see `passwordFormHidden()`. */
   hidePasswordForm: boolean;
   isExperimental: boolean;
-  avatarId: MovieAvatarId | null;
-  onAvatarChange: (avatarId: MovieAvatarId | null) => void;
-  activeTab: string,
-  setActiveTab: (activeTab: string) => void;
   startPlexPinAuth?: () => void;
   plexPinCode?: string | null;
   setPlexPinCode?: (val: string | null) => void;
   plexAuthUrl?: string | null;
+  /** Submit label tailored to the entry intent (create vs join). */
+  submitLabel?: string;
+  /** Disable submission while a required field (e.g. session code) is missing. */
+  submitDisabled?: boolean;
 }
-
 
 export function AuthView({
   provider,
@@ -152,35 +141,27 @@ export function AuthView({
   setUsername,
   password,
   setPassword,
-  guestName,
-  setGuestName,
-  guestSessionCode,
-  setGuestSessionCode,
   loading,
   handleLogin,
-  handleGuestLogin,
   startQuickConnect,
   qcCode,
   copied,
   copyToClipboard,
   setQcCode,
-  sessionCodeParam,
   hasQuickConnect,
   hidePasswordForm,
   isExperimental,
-  avatarId,
-  onAvatarChange,
-  activeTab,
-  setActiveTab,
   startPlexPinAuth,
   plexPinCode,
   setPlexPinCode,
   plexAuthUrl,
+  submitLabel,
+  submitDisabled,
 }: AuthViewProps) {
-
   const providerName = provider[0].toUpperCase() + provider.substring(1);
   const isPlex = provider === ProviderType.PLEX;
   const [pinCopied, setPinCopied] = useState(false);
+  const disabled = loading || !!submitDisabled;
 
   const handlePinCopy = () => {
     if (plexPinCode) {
@@ -191,174 +172,124 @@ export function AuthView({
   };
 
   return (
-    <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-      <TabsList className="grid w-full grid-cols-2 mb-4">
-        <TabsTrigger value="login">Log in</TabsTrigger>
-        <TabsTrigger value="join">Guest</TabsTrigger>
-      </TabsList>
-      <TabsContent value="login" className="space-y-4">
-        {qcCode ? (
-          <AuthCodeView
-            code={qcCode}
-            copied={copied}
-            onCopy={copyToClipboard}
-            onCancel={() => setQcCode(null)}
-            variant="quick-connect"
-          />
-        ) : plexPinCode && plexAuthUrl && isPlex ? (
-          <AuthCodeView
-            code={plexPinCode}
-            authUrl={plexAuthUrl}
-            copied={pinCopied}
-            onCopy={handlePinCopy}
-            onCancel={() => setPlexPinCode?.(null)}
-            variant="plex-pin"
-          />
-        ) : (
-          <form onSubmit={handleLogin} className="space-y-3">
-            <CardDescription>
-              {isPlex
-                ? 'Sign in to link with your Plex account'
-                : hidePasswordForm
-                ? `Sign in with ${providerName} Quick Connect`
-                : `Enter your ${providerName} credentials`
+    <>
+      {qcCode ? (
+        <AuthCodeView
+          code={qcCode}
+          copied={copied}
+          onCopy={copyToClipboard}
+          onCancel={() => setQcCode(null)}
+          variant="quick-connect"
+        />
+      ) : plexPinCode && plexAuthUrl && isPlex ? (
+        <AuthCodeView
+          code={plexPinCode}
+          authUrl={plexAuthUrl}
+          copied={pinCopied}
+          onCopy={handlePinCopy}
+          onCancel={() => setPlexPinCode?.(null)}
+          variant="plex-pin"
+        />
+      ) : (
+        <form onSubmit={handleLogin} className="space-y-3">
+          <CardDescription>
+            {isPlex
+              ? 'Sign in to link with your Plex account'
+              : hidePasswordForm
+              ? `Sign in with ${providerName} Quick Connect`
+              : `Enter your ${providerName} credentials`
+            }
+          </CardDescription>
+
+          {!providerLock && (
+            <Input
+              placeholder={
+                serverUrlPlaceholder || (
+                  provider === ProviderType.JELLYFIN
+                    ? "Jellyfin Server URL"
+                    : provider === ProviderType.EMBY
+                    ? "Emby Server URL"
+                    : "Plex Server URL (optional)"
+                )
               }
-            </CardDescription>
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              className="bg-muted border-input text-xs h-8"
+            />
+          )}
 
-            {!providerLock && (
-              <Input
-                placeholder={
-                  serverUrlPlaceholder || (
-                    provider === ProviderType.JELLYFIN
-                      ? "Jellyfin Server URL"
-                      : provider === ProviderType.EMBY
-                      ? "Emby Server URL"
-                      : "Plex Server URL (optional)"
-                  )
-                }
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                className="bg-muted border-input text-xs h-8"
-              />
-            )}
-
-            {isPlex ? (
-              <>
-                <Button
-                  type="button"
-                  className="w-full mt-2 font-semibold"
-                  onClick={startPlexPinAuth}
-                  disabled={loading}
-                >
-                  {loading ? "Creating PIN..." : "Sign in with PIN"}
-                </Button>
-              </>
-            ) : hidePasswordForm ? (
-              // Password sign-in is switched off on this install (HIDE_PASSWORD_LOGIN) and Quick
-              // Connect is the door below. Say so instead of leaving a form with no explanation.
-              <p className="text-xs text-muted-foreground">
-                Password sign-in is turned off on this server. Start Quick Connect here and approve
-                the code in {providerName} to continue.
-              </p>
-            ) : (
-              <>
-                <Input
-                  placeholder="Username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="bg-muted border-input"
-                />
-                <PasswordInput
-                  placeholder="Password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-
-                <Button type="submit" className="w-full mt-2 font-semibold" disabled={loading}>
-                  {loading ? "Connecting..." : "Log in"}
-                </Button>
-              </>
-            )}
-
-            {hasQuickConnect && !isPlex && (
-              <>
-                {!hidePasswordForm && (
-                  <div className="relative py-1">
-                    <div className="absolute inset-0 flex items-center">
-                      <span className="w-full border-t border-border" />
-                    </div>
-                    <div className="relative flex justify-center text-[10px] uppercase">
-                      <span className="bg-card px-2 text-muted-foreground">Or</span>
-                    </div>
-                  </div>
-                )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full hover:bg-accent h-9 font-semibold"
-                  onClick={startQuickConnect}
-                  disabled={loading}
-                >
-                  Quick Connect
-                </Button>
-              </>
-            )}
-            {isExperimental && (
-              <Alert className="max-w-full mt-2 ">
-                <Warning className="text-amber-600!"/>
-                <AlertTitle className="whitespace-nowrap">Experimental provider integration</AlertTitle>
-                <AlertDescription className="text-xs">
-                  Certain features may not work as expected.
-                </AlertDescription>
-              </Alert>
-            )}
-          </form>
-        )}
-      </TabsContent>
-      <TabsContent value="join" className="space-y-5">
-        <form onSubmit={handleGuestLogin} className="space-y-3">
-          <div className="flex justify-center pb-2">
-            <ProfileAvatarPicker value={avatarId} onChange={onAvatarChange} />
-          </div>
-          <CardDescription>Enter a display name {!sessionCodeParam ? 'and code' : ''} to continue</CardDescription>
-          <Input
-
-            placeholder="Display name"
-            value={guestName}
-            onChange={(e) => setGuestName(e.target.value)}
-            className="bg-muted border-input"
-            autoFocus
-          />
-          {!sessionCodeParam && (
+          {isPlex ? (
             <>
-              <Label htmlFor="session-code" className="mt-1 mb-2 text-muted-foreground">
-                {" "}
-                Session code
-              </Label>
+              <Button
+                type="button"
+                className="w-full mt-2 font-semibold"
+                onClick={startPlexPinAuth}
+                disabled={disabled}
+              >
+                {loading ? "Creating PIN..." : submitLabel || "Sign in with PIN"}
+              </Button>
+            </>
+          ) : hidePasswordForm ? (
+            // Password sign-in is switched off on this install (HIDE_PASSWORD_LOGIN) and Quick
+            // Connect is the door below. Say so instead of leaving a form with no explanation.
+            <p className="text-xs text-muted-foreground">
+              Password sign-in is turned off on this server. Start Quick Connect here and approve
+              the code in {providerName} to continue.
+            </p>
+          ) : (
+            <>
               <Input
-                id="session-code"
-                value={guestSessionCode}
-                placeholder="1234"
-                onChange={(e) => setGuestSessionCode(e.target.value.toUpperCase())}
-                className="bg-muted border-input font-mono tracking-widest uppercase"
-                maxLength={4}
+                placeholder="Username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="bg-muted border-input"
               />
+              <PasswordInput
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+
+              <Button type="submit" className="w-full mt-2 font-semibold" disabled={disabled}>
+                {loading ? "Connecting..." : submitLabel || "Log in"}
+              </Button>
             </>
           )}
-          <div className="pt-1.5">
-            <Button
-              type="submit"
-              className="w-full font-semibold"
-              disabled={loading || !guestName || !guestSessionCode}
-            >
-              {loading ? "Joining..." : "Join"}
-            </Button>
-          </div>
-          <p className="text-xs text-center text-muted-foreground pt-1">
-            Joining as a guest lets you join a session without an account.
-          </p>
+
+          {hasQuickConnect && !isPlex && (
+            <>
+              {!hidePasswordForm && (
+                <div className="relative py-1">
+                  <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t border-border" />
+                  </div>
+                  <div className="relative flex justify-center text-[10px] uppercase">
+                    <span className="bg-card px-2 text-muted-foreground">Or</span>
+                  </div>
+                </div>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full hover:bg-accent h-9 font-semibold"
+                onClick={startQuickConnect}
+                disabled={disabled}
+              >
+                Quick Connect
+              </Button>
+            </>
+          )}
+          {isExperimental && (
+            <Alert className="max-w-full mt-2 ">
+              <Warning className="text-amber-600!"/>
+              <AlertTitle className="whitespace-nowrap">Experimental provider integration</AlertTitle>
+              <AlertDescription className="text-xs">
+                Certain features may not work as expected.
+              </AlertDescription>
+            </Alert>
+          )}
         </form>
-      </TabsContent>
-    </Tabs>
+      )}
+    </>
   );
 }
