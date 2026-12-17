@@ -200,7 +200,7 @@ export class JellyfinProvider implements MediaProvider {
     if (!auth?.accessToken || !auth?.deviceId || !auth?.userId) {
       throw new Error("Auth credentials required");
     }
-    const items = await getCachedGenres(auth.accessToken, auth.deviceId, auth.userId);
+    const items = await getCachedGenres(auth.accessToken, auth.deviceId, auth.userId, auth.serverUrl);
     return items.map((g: any) => ({ Id: g.Name, Name: g.Name }));
   }
 
@@ -251,7 +251,7 @@ export class JellyfinProvider implements MediaProvider {
     if (!auth?.accessToken || !auth?.deviceId || !auth?.userId) {
       throw new Error("Auth credentials required");
     }
-    const items = await getCachedYears(auth.accessToken, auth.deviceId, auth.userId);
+    const items = await getCachedYears(auth.accessToken, auth.deviceId, auth.userId, auth.serverUrl);
     return items.map((y: any) => ({ Name: y.Name, Value: parseInt(y.Name) }));
   }
 
@@ -260,7 +260,7 @@ export class JellyfinProvider implements MediaProvider {
       throw new Error("Auth credentials required");
     }
     try {
-      const ratings = await getCachedRatings(auth.accessToken, auth.deviceId, auth.userId);
+      const ratings = await getCachedRatings(auth.accessToken, auth.deviceId, auth.userId, auth.serverUrl);
       if (ratings.length === 0) {
         return [
           { Name: "G", Value: "G" },
@@ -287,7 +287,7 @@ export class JellyfinProvider implements MediaProvider {
     if (!auth?.accessToken || !auth?.deviceId || !auth?.userId) {
       throw new Error("Auth credentials required");
     }
-    const items = await getCachedLibraries(auth.accessToken, auth.deviceId, auth.userId);
+    const items = await getCachedLibraries(auth.accessToken, auth.deviceId, auth.userId, auth.serverUrl);
     return items.map((l: any) => ({
       Id: l.Id,
       Name: l.Name,

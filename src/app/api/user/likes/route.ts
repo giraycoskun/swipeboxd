@@ -7,9 +7,7 @@ import { cookies } from "next/headers";
 import { SessionData, type MediaItem, type MergedLike } from "@/types";
 import { EventService } from "@/lib/services/event-service";
 import { EVENT_TYPES } from "@/lib/events";
-import { AuthService } from "@/lib/services/auth-service";
-import { getMediaProvider } from "@/lib/providers/factory";
-import { detailsIdFor, resolveItemSource } from "@/lib/providers/item-source";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
 import { handleApiError } from "@/lib/api-utils";
 import { logger } from "@/lib/logger";
 import { attachWatchProviders } from "@/lib/services/watch-providers";
@@ -24,9 +22,6 @@ export async function GET(request: NextRequest) {
   const filter = searchParams.get("filter") || "all";
 
   try {
-    const auth = await AuthService.getEffectiveCredentials(session);
-    const provider = getMediaProvider(auth.provider);
-
     const conditions = [eq(likesTable.externalUserId, session.user.Id)];
 
     if (filter === "session") {
@@ -43,21 +38,27 @@ export async function GET(request: NextRequest) {
 
     const ids = [...new Set(likesResult.map((l: Like) => l.externalId))] as string[];
     
+    const likeSessionCode = new Map<string, string | null>();
+    for (const like of likesResult as any[]) {
+        if (!likeSessionCode.has(like.externalId) || like.sessionCode) {
+            likeSessionCode.set(like.externalId, like.sessionCode ?? null);
+        }
+    }
+
     const itemsMap = new Map<string, MediaItem>();
     await Promise.all(ids.map(async (id: string) => {
         try {
-            // Hybrid decks store tmdb:-prefixed ids for streaming-only items
-            const { providerType } = resolveItemSource(id, auth.provider);
-            const itemProvider = providerType === auth.provider ? provider : getMediaProvider(providerType);
-            // TMDB needs the typed id to know movie from series; other providers take the bare one.
-            const item = await itemProvider.getItemDetails(detailsIdFor(id, providerType), auth, { includeUserState: true });
+            const resolved = await resolveMediaRequest(session, id, {
+                sessionCode: likeSessionCode.get(id) ?? null,
+            });
+            const item = await resolved.provider.getItemDetails(resolved.detailsId, resolved.auth, { includeUserState: true });
             if (item) {
                 item.Id = id; // keep the prefixed id so DB rows keep matching
                 // Enriched even though a library row does not *draw* its services: this list also
                 // seeds the detail sheet's cache (same query key, `initialData` is the row and
                 // `refetchOnMount` is off for the app), so the sheet's "Available On" section needs
                 // the providers to be here.
-                await attachWatchProviders(item, auth);
+                await attachWatchProviders(item, resolved.auth);
                 itemsMap.set(id, item);
             }
         } catch (error) {

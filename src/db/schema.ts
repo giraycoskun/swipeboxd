@@ -69,6 +69,13 @@ export const sessionMembers = sqliteTable("SessionMember", {
   externalUserId: text("externalUserId").notNull(),
   externalUserName: text("externalUserName").notNull(),
   settings: text("settings"),
+  // Optional personal data source this member brings to the session deck.
+  // Absent for guests that borrow the host's source. Tokens are encrypted with
+  // the same guest-lending secret as Session.hostAccessToken.
+  provider: text("provider"),
+  providerConfig: text("providerConfig"),
+  accessToken: text("accessToken"),
+  deviceId: text("deviceId"),
   joinedAt: text("joinedAt").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => {
   return [

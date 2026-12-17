@@ -7,6 +7,8 @@ import {
   detailsIdFor,
   isTmdbSourcedId,
   kindFromId,
+  memberItemId,
+  parseMemberItemId,
   resolveItemSource,
   stripTypedPrefix,
   toHybridStreamingId,
@@ -83,4 +85,38 @@ test("details keep the typed TMDB id, because the provider decides the kind from
 test("every other provider takes the bare id", () => {
   assert.equal(detailsIdFor("tmdb:tv:57243", ProviderType.JELLYFIN), "57243");
   assert.equal(detailsIdFor("abc123", ProviderType.JELLYFIN), "abc123");
+});
+
+test("member-prefixed ids carry the owning member and resolve like the bare id", () => {
+  const prefixed = memberItemId(7, "8d6b1f2a-0000-0000-0000-000000000000");
+  assert.deepEqual(parseMemberItemId(prefixed), {
+    memberId: 7,
+    itemId: "8d6b1f2a-0000-0000-0000-000000000000",
+  });
+  assert.deepEqual(resolveItemSource(prefixed, ProviderType.JELLYFIN), {
+    providerType: ProviderType.JELLYFIN,
+    externalId: "8d6b1f2a-0000-0000-0000-000000000000",
+    memberId: 7,
+  });
+  assert.equal(detailsIdFor(prefixed, ProviderType.JELLYFIN), "8d6b1f2a-0000-0000-0000-000000000000");
+});
+
+test("member-prefixed TMDB ids keep the typed inner id for details", () => {
+  const prefixed = memberItemId(3, "tmdb:tv:57243");
+  assert.equal(isTmdbSourcedId(prefixed), true);
+  assert.equal(kindFromId(prefixed), "series");
+  assert.deepEqual(resolveItemSource(prefixed, ProviderType.TMDB), {
+    providerType: ProviderType.TMDB,
+    externalId: "57243",
+    kind: "series",
+    memberId: 3,
+  });
+  // getItemDetails wants the typed id without the member namespace.
+  assert.equal(detailsIdFor(prefixed, ProviderType.TMDB), "tmdb:tv:57243");
+});
+
+test("colons inside an original id survive the member prefix", () => {
+  const prefixed = memberItemId(12, "letterboxd:some-film-slug");
+  assert.deepEqual(parseMemberItemId(prefixed), { memberId: 12, itemId: "letterboxd:some-film-slug" });
+  assert.equal(parseMemberItemId("letterboxd:some-film-slug"), null);
 });

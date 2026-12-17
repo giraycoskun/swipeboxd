@@ -5,10 +5,9 @@ import { cookies } from "next/headers";
 import { SessionData } from "@/types";
 import { db, likes, sessionMembers } from "@/lib/db";
 import { eq, and, isNull, or } from "drizzle-orm";
-import { AuthService } from "@/lib/services/auth-service";
-import { getMediaProvider } from "@/lib/providers/factory";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
 import { ProviderType } from "@/lib/providers/types";
-import { detailsIdFor, resolveItemSource, isTmdbSourcedId, getTmdbProviderId } from "@/lib/providers/item-source";
+import { isTmdbSourcedId } from "@/lib/providers/item-source";
 import { getEffectiveCapabilities } from "@/lib/runtime-config";
 import { logger } from "@/lib/logger";
 import { attachWatchProviders } from "@/lib/services/watch-providers";
@@ -32,21 +31,18 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     : (session.sessionCode || null);
 
   try {
-    const auth = await AuthService.getEffectiveCredentials(session);
-    // Hybrid decks contain tmdb:-prefixed streaming-only items - dispatch those to TMDB
-    const { providerType, externalId } = resolveItemSource(id, auth.provider || ProviderType.JELLYFIN);
-    const provider = getMediaProvider(providerType);
-    // TMDB keeps films and series in separate id spaces, so it needs the typed id
-    // to know which endpoint to call; other providers take the bare external id.
-    const detailsId = detailsIdFor(id, providerType);
+    // Resolve joined members' namespaced cards through their own source; bare ids
+    // use the host source in a union session or the member's effective credentials.
+    const resolved = await resolveMediaRequest(session, id);
+    const { provider, providerType, auth, externalId, detailsId } = resolved;
     const item = await provider.getItemDetails(detailsId, auth, { includeUserState });
     // Keep the prefixed id: likes/swipes/undo on the client are keyed by it
     item.Id = id;
 
-    const hybridCapable = auth.provider === ProviderType.JELLYFIN
+    const hybridCapable = (providerType === ProviderType.JELLYFIN || auth.provider === ProviderType.JELLYFIN)
       && getEffectiveCapabilities(ProviderType.JELLYFIN).hasStreamingSettings;
 
-    if (isTmdbSourcedId(id)) {
+    if (isTmdbSourcedId(id) || providerType === ProviderType.TMDB) {
       item.InLibrary = false;
     } else if (hybridCapable) {
       item.InLibrary = true;

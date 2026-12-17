@@ -5,9 +5,8 @@ import { apiError } from "@/lib/agent/envelope";
 import { db } from "@/lib/db";
 import { hiddens, likes } from "@/db/schema";
 import { config } from "@/lib/config";
-import { AuthService } from "@/lib/services/auth-service";
-import { getMediaProvider } from "@/lib/providers/factory";
-import { detailsIdFor, isTmdbSourcedId, resolveItemSource } from "@/lib/providers/item-source";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
+import { isTmdbSourcedId } from "@/lib/providers/item-source";
 import { getProviderDetailsUrl } from "@/lib/provider-links";
 import { itemKind } from "@/lib/media-kind";
 import { ProviderType } from "@/lib/providers/types";
@@ -21,11 +20,9 @@ export const GET = agentRoute("read", "media-item", async (ctx, request) => {
   if (!id) return apiError("BAD_REQUEST", "Pass a media id.");
 
   try {
-    const auth = await AuthService.getEffectiveCredentials(ctx.session);
-    const { providerType: resolved } = resolveItemSource(id, (auth.provider as ProviderType) ?? ProviderType.JELLYFIN);
-    const providerType = (resolved ?? ProviderType.JELLYFIN) as ProviderType;
-    const provider = getMediaProvider(providerType);
-    const item = await provider.getItemDetails(detailsIdFor(id, providerType), auth, { includeUserState: true });
+    const resolved = await resolveMediaRequest(ctx.session, id);
+    const providerType = resolved.providerType;
+    const item = await resolved.provider.getItemDetails(resolved.detailsId, resolved.auth, { includeUserState: true });
 
     const userId = ctx.token.userId;
     const [likedRow] = await db

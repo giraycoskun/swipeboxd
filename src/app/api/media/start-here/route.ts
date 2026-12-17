@@ -3,8 +3,7 @@ import { getIronSession } from "iron-session";
 import { getSessionOptions } from "@/lib/session";
 import { cookies } from "next/headers";
 import { SessionData } from "@/types";
-import { AuthService } from "@/lib/services/auth-service";
-import { getMediaProvider } from "@/lib/providers/factory";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
 import { resolveStartHere, type EpisodeRef } from "@/lib/start-here";
 import { handleApiError } from "@/lib/api-utils";
 
@@ -28,8 +27,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const auth = await AuthService.getEffectiveCredentials(session);
-    const provider = getMediaProvider(auth.provider);
+    const resolved = await resolveMediaRequest(session, seriesId);
+    const { provider, auth, detailsId } = resolved;
 
     if (!provider.getChildren) {
       return NextResponse.json(
@@ -49,7 +48,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const episodes = await provider.getChildren(seriesId, "episode", auth);
+    const episodes = await provider.getChildren(detailsId, "episode", auth);
     episodes.sort(
       (a, b) =>
         (a.SeasonNumber ?? 0) - (b.SeasonNumber ?? 0) ||
@@ -68,7 +67,7 @@ export async function GET(request: NextRequest) {
 
     let status: "continuing" | "ended" | "upcoming" | undefined;
     try {
-      const series = await provider.getItemDetails(seriesId, auth, { includeUserState: true });
+      const series = await provider.getItemDetails(detailsId, auth, { includeUserState: true });
       status = series.Status;
     } catch {
       // Status only sharpens the copy ("Series finished"); never fail on it.

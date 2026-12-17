@@ -10,10 +10,9 @@ import { resolveSwipeKind } from "@/lib/media-kind";
 import { ConfigService } from "./config-service";
 import { logger } from "@/lib/logger";
 import { encryptValue, getGuestLendingSecret } from "@/lib/security/crypto";
-import { config } from "@/lib/config";
 import { recordUsage } from "@/lib/server/usage";
-
-export class WatchlistMismatchError extends Error {}
+import { recordMemberSourceValues } from "./session-sources";
+import { deckCache } from "./deck-cache";
 
 export class SessionService {
   private static generateCode(): string {
@@ -32,9 +31,10 @@ export class SessionService {
     logger.info(`Creating session ${code} for user ${user.Name} (${user.Id})`);
     const hasAccessToken = !!user.AccessToken;
     const shouldEncrypt = allowGuestLending && hasAccessToken;
-    const encryptionSecret = shouldEncrypt ? await getGuestLendingSecret() : null;
-    const encryptedAccessToken = shouldEncrypt ? encryptValue(user.AccessToken!, encryptionSecret!) : null;
-    const encryptedDeviceId = shouldEncrypt ? encryptValue(user.DeviceId || "", encryptionSecret!) : null;
+    const encryptionSecret = await getGuestLendingSecret();
+    const encryptedAccessToken = shouldEncrypt ? encryptValue(user.AccessToken!, encryptionSecret) : null;
+    const encryptedDeviceId = shouldEncrypt ? encryptValue(user.DeviceId || "", encryptionSecret) : null;
+    const sourceValues = recordMemberSourceValues(user, encryptionSecret);
     
     await db.insert(sessions).values({
       id: uuidv4(),
@@ -54,6 +54,7 @@ export class SessionService {
       externalUserId: user.Id,
       externalUserName: user.Name,
       settings: settings ? JSON.stringify(settings) : null,
+      ...sourceValues,
     });
 
     await recordUsage("rooms");
@@ -70,38 +71,30 @@ export class SessionService {
       throw new Error("Session not found");
     }
 
-    if (!user.isGuest) {
-      if (existingSession.provider !== user.provider) {
-        throw new Error(`Provider mismatch: Session is ${existingSession.provider}, you are ${user.provider}`);
-      }
-
-      if ([ProviderType.JELLYFIN, ProviderType.EMBY, ProviderType.PLEX].includes(existingSession.provider as any)) {
-        const sessionConfig = existingSession.providerConfig ? JSON.parse(existingSession.providerConfig) : {};
-        const userConfig = user.providerConfig || {};
-        if (sessionConfig.serverUrl !== userConfig.serverUrl) {
-          throw new Error(`Server mismatch: Session is on ${sessionConfig.serverUrl}, you are on ${userConfig.serverUrl}`);
-        }
-      }
-      if (existingSession.provider === ProviderType.LETTERBOXD && !config.app.providerLock) {
-        const sessionConfig = existingSession.providerConfig ? JSON.parse(existingSession.providerConfig) : {};
-        if (sessionConfig.watchlistUrl !== user.providerConfig?.watchlistUrl) {
-          throw new WatchlistMismatchError("Choose the host's Letterboxd watchlist to join this session.");
-        }
-      }
-    }
-
+    // Members may bring any source (a different Jellyfin/Plex/Emby server, a
+    // Letterboxd watchlist, TMDB). The session deck is the union of all member
+    // sources; source-less guests simply add no source of their own.
     const settings = await ConfigService.getUserSettings(user.Id);
+    const encryptionSecret = await getGuestLendingSecret();
+    const sourceValues = recordMemberSourceValues(user, encryptionSecret);
+    const settingsJson = settings ? JSON.stringify(settings) : null;
 
     await db.insert(sessionMembers).values({
       sessionCode: upperCode,
       externalUserId: user.Id,
       externalUserName: user.Name,
-      settings: settings ? JSON.stringify(settings) : null,
+      settings: settingsJson,
+      ...sourceValues,
     }).onConflictDoUpdate({
       target: [sessionMembers.sessionCode, sessionMembers.externalUserId],
-      set: { settings: settings ? JSON.stringify(settings) : null }
+      set: {
+        externalUserName: user.Name,
+        settings: settingsJson,
+        ...sourceValues,
+      }
     });
 
+    deckCache.clearCache(upperCode);
     await EventService.emit(EVENT_TYPES.USER_JOINED, { sessionCode: upperCode, userName: user.Name, userId: user.Id });
     await EventService.emit(EVENT_TYPES.SESSION_UPDATED, upperCode);
 
@@ -200,6 +193,7 @@ export class SessionService {
     await db.delete(sessionMembers).where(
       and(eq(sessionMembers.sessionCode, sessionCode), eq(sessionMembers.externalUserId, userId))
     );
+    deckCache.clearCache(sessionCode);
 
     await db.delete(likes).where(
       and(eq(likes.sessionCode, sessionCode), eq(likes.externalUserId, userId))

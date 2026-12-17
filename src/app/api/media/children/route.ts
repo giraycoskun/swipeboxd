@@ -3,8 +3,8 @@ import { getIronSession } from "iron-session";
 import { getSessionOptions } from "@/lib/session";
 import { cookies } from "next/headers";
 import { SessionData } from "@/types";
-import { AuthService } from "@/lib/services/auth-service";
-import { getMediaProvider } from "@/lib/providers/factory";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
+import { memberItemId } from "@/lib/providers/item-source";
 import { handleApiError } from "@/lib/api-utils";
 
 /**
@@ -31,8 +31,8 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const auth = await AuthService.getEffectiveCredentials(session);
-    const provider = getMediaProvider(auth.provider);
+    const resolved = await resolveMediaRequest(session, seriesId);
+    const { provider, auth, detailsId } = resolved;
 
     if (!provider.getChildren) {
       return NextResponse.json(
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const items = await provider.getChildren(seriesId, kind, auth, season === undefined ? undefined : { season });
+    const items = await provider.getChildren(detailsId, kind, auth, season === undefined ? undefined : { season });
 
     // Air order, not server order: season then episode.
     if (kind === "episode") {
@@ -54,7 +54,15 @@ export async function GET(request: NextRequest) {
       items.sort((a, b) => (a.SeasonNumber ?? 0) - (b.SeasonNumber ?? 0));
     }
 
-    return NextResponse.json({ kind, items });
+    const responseItems = resolved.memberId
+      ? items.map((item) => ({
+          ...item,
+          Id: memberItemId(resolved.memberId!, item.Id),
+          SeriesId: item.SeriesId ? memberItemId(resolved.memberId!, item.SeriesId) : item.SeriesId,
+        }))
+      : items;
+
+    return NextResponse.json({ kind, items: responseItems });
   } catch (error) {
     return handleApiError(error, "Failed to fetch series children");
   }

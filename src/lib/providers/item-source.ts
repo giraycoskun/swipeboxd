@@ -25,13 +25,37 @@ const KNOWN_PREFIXES: { prefix: string; kind: MediaKind }[] = [
   { prefix: TMDB_TV_ID_PREFIX, kind: "series" },
 ];
 
+/**
+ * Items from a joined member's own source are namespaced by that member's
+ * `SessionMember.id` so two servers' bare ids (Plex rating keys especially)
+ * cannot collide in one union deck, and so any route can find the owning
+ * member's credentials from the id alone. The host's own source keeps bare ids.
+ */
+const MEMBER_PREFIX = /^member:(\d+):([\s\S]+)$/;
+
+export function memberItemId(memberId: number, itemId: string): string {
+  return `member:${memberId}:${itemId}`;
+}
+
+export function parseMemberItemId(id: string): { memberId: number; itemId: string } | null {
+  const match = MEMBER_PREFIX.exec(id);
+  if (!match) return null;
+  return { memberId: Number(match[1]), itemId: match[2] };
+}
+
+/** The id inside any member namespace, or the id itself. */
+export function unwrapMemberPrefix(id: string): string {
+  return parseMemberItemId(id)?.itemId ?? id;
+}
+
 export function tmdbPrefixForKind(kind: MediaKind | undefined): string | undefined {
   return kind ? TMDB_PREFIX_BY_KIND[kind] : undefined;
 }
 
 export function isTmdbSourcedId(id: string | undefined | null): boolean {
   if (!id) return false;
-  return KNOWN_PREFIXES.some(({ prefix }) => id.startsWith(prefix));
+  const bare = unwrapMemberPrefix(id);
+  return KNOWN_PREFIXES.some(({ prefix }) => bare.startsWith(prefix));
 }
 
 /**
@@ -52,13 +76,15 @@ export function toHybridStreamingId(tmdbId: string): string {
  * nothing about whether it is a movie or a series, so callers must not guess.
  */
 export function kindFromId(id: string): MediaKind | undefined {
-  return KNOWN_PREFIXES.find(({ prefix }) => id.startsWith(prefix))?.kind;
+  const bare = unwrapMemberPrefix(id);
+  return KNOWN_PREFIXES.find(({ prefix }) => bare.startsWith(prefix))?.kind;
 }
 
 /** Bare TMDB id with any typed prefix stripped (library ids pass through). */
 export function stripTypedPrefix(id: string): string {
-  const match = KNOWN_PREFIXES.find(({ prefix }) => id.startsWith(prefix));
-  return match ? id.slice(match.prefix.length) : id;
+  const bare = unwrapMemberPrefix(id);
+  const match = KNOWN_PREFIXES.find(({ prefix }) => bare.startsWith(prefix));
+  return match ? bare.slice(match.prefix.length) : bare;
 }
 
 /** TMDB id from a library item's external provider ids (key casing varies per scraper). */
@@ -73,16 +99,23 @@ export function getTmdbProviderId(item: MediaItem): string | undefined {
 export function resolveItemSource(
   id: string,
   sessionProvider?: string
-): { providerType: string | undefined; externalId: string; kind?: MediaKind } {
-  const match = KNOWN_PREFIXES.find(({ prefix }) => id.startsWith(prefix));
+): { providerType: string | undefined; externalId: string; kind?: MediaKind; memberId?: number } {
+  const member = parseMemberItemId(id);
+  const bare = member ? member.itemId : id;
+  const match = KNOWN_PREFIXES.find(({ prefix }) => bare.startsWith(prefix));
   if (match) {
     return {
       providerType: ProviderType.TMDB,
-      externalId: id.slice(match.prefix.length),
+      externalId: bare.slice(match.prefix.length),
       kind: match.kind,
+      ...(member ? { memberId: member.memberId } : {}),
     };
   }
-  return { providerType: sessionProvider, externalId: id };
+  return {
+    providerType: sessionProvider,
+    externalId: bare,
+    ...(member ? { memberId: member.memberId } : {}),
+  };
 }
 
 /**
@@ -95,6 +128,7 @@ export function resolveItemSource(
  * passing `externalId` when they mean "details".
  */
 export function detailsIdFor(id: string, providerType?: string): string {
-  const { externalId } = resolveItemSource(id, providerType);
-  return providerType === ProviderType.TMDB ? id : externalId;
+  const bare = unwrapMemberPrefix(id);
+  const { externalId } = resolveItemSource(bare, providerType);
+  return providerType === ProviderType.TMDB ? bare : externalId;
 }
