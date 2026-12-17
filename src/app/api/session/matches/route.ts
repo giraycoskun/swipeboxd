@@ -5,9 +5,7 @@ import { db, likes, sessionMembers, userProfiles } from "@/lib/db";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { SessionData } from "@/types";
-import { AuthService } from "@/lib/services/auth-service";
-import { getMediaProvider } from "@/lib/providers/factory";
-import { detailsIdFor, resolveItemSource } from "@/lib/providers/item-source";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
 import { handleApiError } from "@/lib/api-utils";
 
 export async function GET(request: NextRequest) {
@@ -18,9 +16,6 @@ export async function GET(request: NextRequest) {
   if (!session.sessionCode) return NextResponse.json([]);
 
   try {
-    const auth = await AuthService.getEffectiveCredentials(session);
-    const provider = getMediaProvider(auth.provider);
-
     const matches = await db.select().from(likes)
       .where(and(
         eq(likes.sessionCode, session.sessionCode as string),
@@ -35,10 +30,10 @@ export async function GET(request: NextRequest) {
     
     const itemsPromises = ids.map(async (id: any) => {
         try {
-            // Hybrid decks store tmdb:-prefixed ids for streaming-only items
-            const { providerType } = resolveItemSource(id, auth.provider);
-            const itemProvider = providerType === auth.provider ? provider : getMediaProvider(providerType);
-            const item = await itemProvider.getItemDetails(detailsIdFor(id, providerType), auth, { includeUserState: true });
+            // Resolve the owning source for a matched card (host source, joined
+            // member source, or a tmdb: streaming id).
+            const resolved = await resolveMediaRequest(session, id);
+            const item = await resolved.provider.getItemDetails(resolved.detailsId, resolved.auth, { includeUserState: true });
             item.Id = id; // keep the prefixed id so likedBy mapping below matches DB rows
             return item;
         } catch (error) {

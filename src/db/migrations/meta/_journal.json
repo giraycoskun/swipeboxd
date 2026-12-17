@@ -113,6 +113,13 @@
       "when": 1796207654791,
       "tag": "0015_daily-usage",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797496291650,
+      "tag": "0016_session-member-sources",
+      "breakpoints": true
     }
   ]
 }

@@ -64,6 +64,9 @@ function loadCredentials() {
 
 const login = async (page, displayName = "Reviewer") => {
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded" });
+  const createSession = page.getByRole("button", { name: "Create a session" });
+  await createSession.waitFor({ timeout: 30000 });
+  await createSession.click();
   const submit = page.locator("button[type=submit]");
   const name = page.locator('input[placeholder="Display name"]');
   const user = page.locator('input[placeholder="Username"]');

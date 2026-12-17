@@ -49,13 +49,24 @@ TMDB_ALLOWED_WATCH_PROVIDERS=netflix,prime,disney  # Limit selectable streaming 
 ```
 </details>
 
+### Sessions and sources
+
+The first entry screen asks whether to **create a session** or **join a session**. Creating a session
+connects a data source first. Joining asks for the session code and, optionally, lets the member
+connect their own source too. Every source brought into a session (the host's and any member's
+Jellyfin, Emby, Plex, Letterboxd watchlist or TMDB catalogue) is merged into one deck of cards;
+members who skip the optional source swipe on the deck the session already has. Sources are removed
+from the deck when their member leaves.
+
 ### Letterboxd watchlist setup
 
 To let users choose their source, set `PROVIDER_LOCK=false` in Compose (under `environment:`) or in
-the local `.env`, then restart. On the entry screen, choose **Letterboxd watchlist**, enter a username
-such as `giraycoskun`, and enter a display name for Swipeboxd. The app builds the watchlist URL; the
-list must be public. Each user can choose a different list. To change sources later, log out and pick
-another source. Jellyfin, Emby, Plex, and TMDB keep their existing connection requirements.
+the local `.env`, then restart. Choose **Create a session** (or **Join a session** with **Bring my
+own data source** enabled), choose **Letterboxd watchlist**, enter a username such as
+`giraycoskun`, and enter a display name for Swipeboxd. The app builds the watchlist URL; the
+list must be public. Each user can choose a different list, and a session can mix Letterboxd
+watchlists with media-server libraries. To change sources later, log out and pick another source.
+Jellyfin, Emby, Plex, and TMDB keep their existing connection requirements.
 
 To serve one fixed Letterboxd watchlist instead, set:
 

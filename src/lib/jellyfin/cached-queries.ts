@@ -4,12 +4,12 @@ import { isBrowseableCollectionType } from "@/lib/providers/collection-types";
 import { getJellyfinUrl, getAuthenticatedHeaders, apiClient } from "./api";
 import { ProviderType } from "../providers/types";
 
-export async function getCachedYears(accessToken: string, deviceId: string, userId: string) {
+export async function getCachedYears(accessToken: string, deviceId: string, userId: string, serverUrl?: string) {
     "use cache";
     cacheLife({ revalidate: 3600, stale: 300, expire: 86400 });
     cacheTag(tagProvider(ProviderType.JELLYFIN, "years"));
 
-    const res = await apiClient.get(getJellyfinUrl(`/Years`), {
+    const res = await apiClient.get(getJellyfinUrl(`/Years`, serverUrl), {
         params: {
             Recursive: true,
             IncludeItemTypes: "Movie",
@@ -23,12 +23,12 @@ export async function getCachedYears(accessToken: string, deviceId: string, user
     return res.data.Items || [];
 }
 
-export async function getCachedGenres(accessToken: string, deviceId: string, userId: string) {
+export async function getCachedGenres(accessToken: string, deviceId: string, userId: string, serverUrl?: string) {
     "use cache";
     cacheLife({ revalidate: 3600, stale: 300, expire: 86400 });
     cacheTag(tagProvider(ProviderType.JELLYFIN, "genres"));
 
-    const res = await apiClient.get(getJellyfinUrl(`/Genres`), {
+    const res = await apiClient.get(getJellyfinUrl(`/Genres`, serverUrl), {
         params: {
             Recursive: true,
             IncludeItemTypes: "Movie",
@@ -40,12 +40,12 @@ export async function getCachedGenres(accessToken: string, deviceId: string, use
     return res.data.Items || [];
 }
 
-export async function getCachedLibraries(accessToken: string, deviceId: string, userId: string) {
+export async function getCachedLibraries(accessToken: string, deviceId: string, userId: string, serverUrl?: string) {
     "use cache";
     cacheLife({ revalidate: 3600, stale: 300, expire: 86400 });
     cacheTag(tagProvider(ProviderType.JELLYFIN, "libraries"));
 
-    const res = await apiClient.get(getJellyfinUrl(`/Users/${userId}/Views`), {
+    const res = await apiClient.get(getJellyfinUrl(`/Users/${userId}/Views`, serverUrl), {
         headers: getAuthenticatedHeaders(accessToken, deviceId),
     });
 
@@ -57,7 +57,7 @@ export async function getCachedLibraries(accessToken: string, deviceId: string, 
     );
 }
 
-export async function getCachedRatings(accessToken: string, deviceId: string, userId: string) {
+export async function getCachedRatings(accessToken: string, deviceId: string, userId: string, serverUrl?: string) {
     "use cache";
     cacheLife({ revalidate: 86400, stale: 3600, expire: 172800 });
     cacheTag(tagProvider(ProviderType.JELLYFIN, "ratings"));
@@ -65,7 +65,7 @@ export async function getCachedRatings(accessToken: string, deviceId: string, us
     // Use /Items/Filters2 to get all distinct ContentRatings in a single fast query.
     // This is far more efficient than scanning /Items with a Limit and extracting
     // OfficialRating in JS, which would miss ratings beyond the page size.
-    const res = await apiClient.get(getJellyfinUrl(`/Items/Filters2`), {
+    const res = await apiClient.get(getJellyfinUrl(`/Items/Filters2`, serverUrl), {
         params: {
             UserId: userId,
             IncludeItemTypes: "Movie",

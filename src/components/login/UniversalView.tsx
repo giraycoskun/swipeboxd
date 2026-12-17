@@ -16,9 +16,10 @@ interface UniversalViewProps {
   setUsername: (val: string) => void;
   loading: boolean;
   handleLogin: (e: React.FormEvent) => void;
-  isJoining?: boolean;
+  intent?: "create" | "join";
   avatarId: MovieAvatarId | null;
   onAvatarChange: (avatarId: MovieAvatarId | null) => void;
+  submitDisabled?: boolean;
 }
 
 export function UniversalView({
@@ -32,11 +33,16 @@ export function UniversalView({
   setUsername,
   loading,
   handleLogin,
-  isJoining,
+  intent = "create",
   avatarId,
   onAvatarChange,
+  submitDisabled,
 }: UniversalViewProps) {
-  const needsWatchlistUsername = isLetterboxd && !providerLock && !isJoining;
+  const isJoining = intent === "join";
+  // Connecting a Letterboxd source always needs its username — whether creating
+  // a session or bringing your own list into someone else's.
+  const needsWatchlistUsername = isLetterboxd && !providerLock;
+  const needsTmdbToken = !isLetterboxd && !providerLock;
   return (
     <div className="space-y-2">
       <form onSubmit={handleLogin} className="space-y-2">
@@ -45,12 +51,21 @@ export function UniversalView({
         </div>
 
         <CardDescription>
-          {isJoining
-            ? "Enter a display name to join the session"
-            : needsWatchlistUsername ? "Enter the Letterboxd username for a public watchlist"
-            : isLetterboxd ? "Enter a display name to swipe on the Letterboxd watchlist" : (providerLock
-              ? "Enter a name to start swiping"
-              : "Configure TMDB and enter a name")}
+          {needsWatchlistUsername
+            ? isJoining
+              ? "Enter your Letterboxd watchlist and display name to join with your data"
+              : "Enter the Letterboxd username for a public watchlist"
+            : isLetterboxd
+              ? isJoining
+                ? "Enter a display name to join the session"
+                : "Enter a display name to swipe on the Letterboxd watchlist"
+              : providerLock
+                ? isJoining
+                  ? "Enter a display name to join the session"
+                  : "Enter a name to start swiping"
+                : isJoining
+                  ? "Configure TMDB and enter a display name to join with your data"
+                  : "Configure TMDB and enter a name"}
         </CardDescription>
 
         {needsWatchlistUsername && (
@@ -69,7 +84,7 @@ export function UniversalView({
           </div>
         )}
 
-        {!isLetterboxd && !providerLock && !isJoining && (
+        {needsTmdbToken && (
           <PasswordInput
             placeholder="TMDB API Read Access Token"
             value={tmdbToken}
@@ -90,8 +105,14 @@ export function UniversalView({
             autoFocus
           />
         </div>
-        <Button type="submit" className="w-full font-semibold mt-4" disabled={loading || !username.trim() || (needsWatchlistUsername && !watchlistUsername.trim())}>
-          {loading ? (isJoining ? "Joining..." : "Starting...") : (isJoining ? "Join" : "Start")}
+        <Button
+          type="submit"
+          className="w-full font-semibold mt-4"
+          disabled={loading || !!submitDisabled || !username.trim() || (needsWatchlistUsername && !watchlistUsername.trim())}
+        >
+          {loading
+            ? (isJoining ? "Joining..." : "Starting...")
+            : (isJoining ? "Join with my data" : "Start")}
         </Button>
       </form>
     </div>

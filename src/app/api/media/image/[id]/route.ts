@@ -9,7 +9,7 @@ import { db, userProfiles } from "@/lib/db";
 import { eq } from "drizzle-orm";
 import { logger } from "@/lib/logger";
 import { ProviderType } from "@/lib/providers/types";
-import { resolveItemSource } from "@/lib/providers/item-source";
+import { resolveMediaRequest } from "@/lib/services/session-sources";
 import { config } from "@/lib/config";
 import { imageQueryFor, parseImageRequest } from "@/lib/image-request";
 import { createSemaphore } from "@/lib/semaphore";
@@ -36,13 +36,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const cookieStore = await cookies();
   const session = await getIronSession<SessionData>(cookieStore, await getSessionOptions());
   
-  let auth: Awaited<ReturnType<typeof AuthService.getEffectiveCredentials>> | undefined;
-  try {
-      auth = await AuthService.getEffectiveCredentials(session);
-  } catch (e) {
-      // Guest or no-auth might fail, that's okay for some providers like TMDB
-  }
-
   if (isUserType) {
     const customProfile = await db.select().from(userProfiles).where(eq(userProfiles.userId, id)).then((rows: any[]) => rows[0]);
     if (customProfile?.image) {
@@ -58,12 +51,31 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
   // Always derive the provider from the authenticated session — never from a
   // client-supplied query parameter — to prevent provider-confusion attacks (M4).
-  // The tmdb: prefix (hybrid streaming-only items) is safe: it can only ever
-  // select TMDB, which uses the server's env token, never user credentials.
-  const { providerType, externalId } = isUserType
-    ? { providerType: auth?.provider, externalId: id }
-    : resolveItemSource(id, auth?.provider);
-  const provider = getMediaProvider(providerType);
+  // A member-namespaced id resolves through that member's source; a tmdb: prefix
+  // still only ever selects TMDB.
+  let auth: any;
+  let providerType: string | undefined;
+  let externalId = id;
+  let resolvedProvider: ReturnType<typeof getMediaProvider> | undefined;
+  if (isUserType) {
+    try {
+      auth = await AuthService.getEffectiveCredentials(session);
+    } catch (e) {
+      // Guest or no-auth might fail, that's okay for some providers like TMDB
+    }
+    providerType = auth?.provider;
+  } else {
+    try {
+      const resolved = await resolveMediaRequest(session, id);
+      providerType = resolved.providerType;
+      externalId = resolved.externalId;
+      auth = resolved.auth;
+      resolvedProvider = resolved.provider;
+    } catch (e) {
+      return new NextResponse("Image not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+    }
+  }
+  const provider = resolvedProvider ?? getMediaProvider(providerType);
 
   // If no tag is provided, some providers (like TMDB) might use the ID if it looks like a path
   const effectiveTag = tag || (providerType === ProviderType.TMDB ? externalId : undefined);

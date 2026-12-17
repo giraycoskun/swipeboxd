@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { useRouter } from "next/navigation";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription } from "@/components/ui/card";
 import { toast } from "sonner";
 import { useQuickConnectUpdates } from "@/lib/use-updates";
 import { usePlexPinAuth } from "@/hooks/usePlexPinAuth";
@@ -16,14 +15,17 @@ import { passwordFormHidden } from "@/lib/login-mode";
 import type { MovieAvatarId } from "@/lib/movie-avatars";
 import { PROVIDER_CAPABILITIES, ProviderType } from "@/lib/providers/types";
 import { createPlexPinClient, buildPlexAuthUrl } from "@/lib/plex/client-auth";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { ArrowLeft, Plus, UserPlus } from "@phosphor-icons/react/dist/ssr";
 
 import { AdminInitializedView } from "./AdminInitializedView";
 import { AuthView } from "./AuthView";
 import { UniversalView } from "./UniversalView";
-import GradientText from "../ui/gradient-text";
+import { ProfileAvatarPicker } from "../profile/ProfileAvatarPicker";
 import { SecureContextCopyFallback } from "../SecureContextCopyFallback";
-
-
 
 /** Server-resolved query string. The login page hands these down as plain values. */
 type SearchParamsRecord = Record<string, string | string[] | undefined>;
@@ -34,9 +36,13 @@ interface LoginContentProps {
 
 const NO_SEARCH_PARAMS: SearchParamsRecord = {};
 
+type EntryMode = "choose" | "create" | "join";
+
 export default function LoginContent({ searchParams: initialSearchParams = NO_SEARCH_PARAMS }: LoginContentProps) {
   const { capabilities: initialCapabilities, basePath, provider, providerLock, providerUrls, hidePasswordLogin } = useRuntimeConfig();
 
+  const [entryMode, setEntryMode] = useState<EntryMode>("choose");
+  const [bringData, setBringData] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState<string>(providerLock ? provider : "");
 
   const capabilities = useMemo(() => {
@@ -87,34 +93,15 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
     },
   }), [initialSearchParams]);
 
-  const router = useRouter();
-
-  useEffect(() => {
-    const reason = searchParams.get("reason");
-
-    if (reason === "provider_mismatch") {
-      toast.error("Provider mismatch", {
-        description: "The server provider configuration has changed. You have been logged out.",
-        duration: 5000,
-      });
-
-      // Remove `reason` from the URL after showing the toast
-      const params = new URLSearchParams(window.location.search);
-      params.delete("reason");
-
-      const query = params.toString();
-      router.replace(query ? `?${query}` : "?", { scroll: false });
-    }
-  }, [searchParams, router]);
-
   const sessionCodeParam = useMemo(() => {
     const directJoin = searchParams.get("join");
-    if (directJoin) return directJoin;
+    if (directJoin) return directJoin.trim().toUpperCase();
     const callbackUrl = searchParams.get("callbackUrl");
     if (callbackUrl) {
       try {
         const url = new URL(callbackUrl, "http://n");
-        return url.searchParams.get("join");
+        const code = url.searchParams.get("join");
+        return code ? code.trim().toUpperCase() : null;
       } catch {
         return null;
       }
@@ -122,30 +109,25 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
     return null;
   }, [searchParams]);
 
-  useEffect(() => {
-    if (sessionCodeParam) {
-      setGuestSessionCode(sessionCodeParam);
-
-      // Fetch session provider to automatically switch to the correct UI
-      apiClient.get(`/api/session/provider?code=${sessionCodeParam}`)
-        .then(res => {
-          if (res.data.provider) {
-            setSelectedProvider(res.data.provider);
-          }
-        })
-        .catch(err => {
-          console.error("Failed to fetch session provider", err);
-        });
-    }
-  }, [sessionCodeParam]);
-
-  const [activeTab, setActiveTab] = useState<string>("login");
+  const effectiveJoinCode = (sessionCodeParam || guestSessionCode).trim().toUpperCase();
 
   useEffect(() => {
-    if (sessionCodeParam) {
-      setActiveTab("join");
-    }
+    if (!sessionCodeParam) return;
+    setGuestSessionCode(sessionCodeParam);
+    setEntryMode("join");
   }, [sessionCodeParam]);
+
+  const callbackDestination = useCallback(() => {
+    return searchParams.get("callbackUrl") || `${basePath}/`;
+  }, [searchParams, basePath]);
+
+  const completeEntry = useCallback(async () => {
+    if (entryMode === "create") {
+      await apiClient.post("/api/session", { action: "create", allowGuestLending: true });
+    } else if (entryMode === "join") {
+      await apiClient.post("/api/session", { action: "join", code: effectiveJoinCode });
+    }
+  }, [entryMode, effectiveJoinCode]);
 
   const copyToClipboard = async () => {
     if (qcCode) {
@@ -160,16 +142,26 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
     }
   };
 
-
   const onAuthorized = useCallback((data?: any) => {
-    if (data?.wasMadeAdmin) {
-      setWasMadeAdmin(true);
-      setLoading(false);
-    } else {
-      const callbackUrl = searchParams.get("callbackUrl") || `${basePath}/`;
-      window.location.href = callbackUrl;
-    }
-  }, [searchParams, basePath]);
+    // Quick Connect / Plex PIN authenticated the cookie; now open the session
+    // the entry flow asked for (create, or join with the member's own source).
+    completeEntry()
+      .then(() => {
+        if (data?.wasMadeAdmin) {
+          setWasMadeAdmin(true);
+          setLoading(false);
+        } else {
+          window.location.href = callbackDestination();
+        }
+      })
+      .catch((err) => {
+        setLoading(false);
+        toast.error("Authenticated, but the session could not be opened", {
+          description: getErrorMessage(err),
+          position: 'top-right',
+        });
+      });
+  }, [completeEntry, callbackDestination]);
 
   useQuickConnectUpdates(qcSecret, onAuthorized);
 
@@ -180,65 +172,68 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
     onAuthorized(data);
   });
 
+  const resetTransientAuth = () => {
+    setLoading(false);
+    setQcCode(null);
+    setQcSecret(null);
+    setPlexPinId(null);
+    setPlexPinCode(null);
+    setPlexAuthUrl(null);
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (entryMode === "create" && !providerLock && !selectedProvider) {
+      toast.error("Choose a data source to create your session");
+      return;
+    }
+    if (entryMode === "join" && effectiveJoinCode.length !== 4) {
+      toast.error("Enter a 4-character session code");
+      return;
+    }
+
     setLoading(true);
 
-    const isDisplayNameJoin = isDisplayNameLogin && !!sessionCodeParam;
+    const config: any = {};
+    if (selectedProvider === ProviderType.JELLYFIN || selectedProvider === ProviderType.PLEX || selectedProvider === ProviderType.EMBY) {
+      if (serverUrl) config.serverUrl = serverUrl;
+    } else if (selectedProvider === ProviderType.TMDB) {
+      if (tmdbToken) config.tmdbToken = tmdbToken;
+    } else if (isLetterboxd) {
+      config.watchlistUsername = watchlistUsername.trim();
+    }
 
     const promise = async () => {
-      if (isDisplayNameJoin) {
-        const res = await apiClient.post("/api/auth/guest", {
-          username,
-          sessionCode: sessionCodeParam,
-          avatarId: avatarId ?? undefined,
-        });
-        return res.data;
-      }
-
-      const config: any = {};
-      if (selectedProvider === ProviderType.JELLYFIN || selectedProvider === ProviderType.PLEX || selectedProvider === ProviderType.EMBY) {
-        if (serverUrl) config.serverUrl = serverUrl;
-      } else if (selectedProvider === ProviderType.TMDB) {
-        if (tmdbToken) config.tmdbToken = tmdbToken;
-      } else if (isLetterboxd) {
-        config.watchlistUsername = watchlistUsername.trim();
-      }
-
       const res = await apiClient.post("/api/auth/login", {
         username,
-        password: isDisplayNameLogin ? undefined : password,
+        password: password || undefined,
         provider: providerLock ? undefined : selectedProvider,
         config: providerLock ? undefined : config,
         avatarId: avatarId ?? undefined,
       });
+      await completeEntry();
       return res.data;
-
     };
 
     toast.promise(promise(), {
-      loading: isDisplayNameJoin ? "Joining session..." : (isDisplayNameLogin ? "Initializing..." : "Logging in..."),
+      loading: entryMode === "create" ? "Connecting data source..." : "Joining session...",
       success: (data) => {
-        if (data.wasMadeAdmin) {
+        if (data?.wasMadeAdmin) {
           setWasMadeAdmin(true);
           setLoading(false);
           return "Admin account initialized";
         }
-        let callbackUrl = searchParams.get("callbackUrl");
-        if (!callbackUrl) {
-          callbackUrl = `${basePath}/`;
-          if (sessionCodeParam && !isDisplayNameJoin) {
-            callbackUrl += (callbackUrl.includes("?") ? "&" : "?") + `join=${sessionCodeParam}`;
-          }
-        }
-        window.location.href = callbackUrl;
+        window.location.href = callbackDestination();
         setLoading(false);
-        if (isDisplayNameJoin) return `Joined as ${data.user.Name}`;
-        return isDisplayNameLogin ? "Profile created" : "Logged in successfully";
+        return entryMode === "create" ? "Session created" : "Joined session";
       },
       error: (err) => {
         setLoading(false);
-        return { message: isDisplayNameJoin ? "Failed to join session" : "Login failed", description: getErrorMessage(err, isDisplayNameLogin ? undefined : "Check your credentials") };
+        return {
+          message: entryMode === "create" ? "Could not create session" : "Could not join session",
+          description: getErrorMessage(err, "Check your credentials"),
+        };
       },
       position: 'top-right'
     });
@@ -246,24 +241,26 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
 
   const handleGuestLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const code = sessionCodeParam || guestSessionCode;
-    if (!guestName || !code) return;
+    if (!guestName.trim() || effectiveJoinCode.length !== 4) {
+      toast.error("Enter your display name and a 4-character session code");
+      return;
+    }
     setLoading(true);
 
     const promise = async () => {
       const res = await apiClient.post("/api/auth/guest", {
-        username: guestName,
-        sessionCode: code,
+        username: guestName.trim(),
+        sessionCode: effectiveJoinCode,
         avatarId: avatarId ?? undefined,
       });
       return res.data;
     };
 
-
     toast.promise(promise(), {
-      loading: "Joining as guest...",
+      loading: "Joining session...",
       success: (data) => {
-        window.location.href = `${basePath}/`;
+        window.location.href = callbackDestination();
+        setLoading(false);
         return `Joined as ${data.user.Name}`;
       },
       error: (err) => {
@@ -332,6 +329,90 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
     });
   };
 
+  const handleBack = () => {
+    resetTransientAuth();
+    setEntryMode("choose");
+  };
+
+  const dataSourcePicker = (
+    <div className="space-y-2">
+      <Label htmlFor="data-source" className="text-sm font-medium">Data source</Label>
+      <Select value={selectedProvider} onValueChange={(source) => {
+        setSelectedProvider(source);
+        setServerUrl("");
+        setPassword("");
+      }} disabled={loading}>
+        <SelectTrigger id="data-source" className="w-full">
+          <SelectValue placeholder="Choose a source" />
+        </SelectTrigger>
+        <SelectContent position="popper">
+          <SelectItem value={ProviderType.JELLYFIN}>Jellyfin</SelectItem>
+          <SelectItem value={ProviderType.LETTERBOXD}>Letterboxd watchlist</SelectItem>
+          <SelectItem value={ProviderType.EMBY}>Emby</SelectItem>
+          <SelectItem value={ProviderType.PLEX}>Plex</SelectItem>
+          <SelectItem value={ProviderType.TMDB}>TMDB</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+
+  const providerForm = (intent: "create" | "join") => {
+    if (!selectedProvider) return null;
+    if (isDisplayNameLogin) {
+      return (
+        <UniversalView
+          isLetterboxd={isLetterboxd}
+          providerLock={providerLock}
+          watchlistUsername={watchlistUsername}
+          setWatchlistUsername={setWatchlistUsername}
+          tmdbToken={tmdbToken}
+          setTmdbToken={setTmdbToken}
+          username={username}
+          setUsername={setUsername}
+          loading={loading}
+          handleLogin={handleLogin}
+          intent={intent}
+          avatarId={avatarId}
+          onAvatarChange={setAvatarId}
+          submitDisabled={intent === "join" && effectiveJoinCode.length !== 4}
+        />
+      );
+    }
+    return (
+      <AuthView
+        provider={selectedProvider}
+        providerLock={providerLock}
+        serverUrl={serverUrl}
+        setServerUrl={setServerUrl}
+        serverUrlPlaceholder={serverUrlPlaceholder}
+        username={username}
+        setUsername={setUsername}
+        password={password}
+        setPassword={setPassword}
+        loading={loading}
+        handleLogin={handleLogin}
+        startQuickConnect={startQuickConnect}
+        qcCode={qcCode}
+        copied={copied}
+        copyToClipboard={copyToClipboard}
+        setQcCode={setQcCode}
+        hasQuickConnect={capabilities.hasQuickConnect}
+        hidePasswordForm={passwordFormHidden({
+          hidePasswordLogin,
+          hasQuickConnect: capabilities.hasQuickConnect,
+          provider: selectedProvider,
+        })}
+        isExperimental={providerLock ? capabilities.isExperimental : selectedProvider === ProviderType.EMBY}
+        startPlexPinAuth={startPlexPinAuth}
+        plexPinCode={plexPinCode}
+        setPlexPinCode={setPlexPinCode}
+        plexAuthUrl={plexAuthUrl}
+        submitLabel={intent === "join" ? "Join with my data" : "Create session"}
+        submitDisabled={intent === "join" && effectiveJoinCode.length !== 4}
+      />
+    );
+  };
+
   return (
     <>
       <SecureContextCopyFallback
@@ -347,91 +428,118 @@ export default function LoginContent({ searchParams: initialSearchParams = NO_SE
         <CardContent className={cn("transition-all duration-300 h-auto", !providerLock && "px-5")}>
           {wasMadeAdmin ? (
             <AdminInitializedView onContinue={() => {
-              const callbackUrl = searchParams.get("callbackUrl") || `${basePath}/`;
-              window.location.href = callbackUrl;
+              window.location.href = callbackDestination();
             }} />
+          ) : entryMode === "choose" ? (
+            <div className="space-y-4">
+              <div className="space-y-1 text-center pb-1">
+                <h1 className="text-lg font-semibold">Start a session</h1>
+                <p className="text-xs text-muted-foreground">
+                  Create a session with your data source, or join one with a code.
+                </p>
+              </div>
+              <Button
+                onClick={() => setEntryMode("create")}
+                className="w-full h-11 font-semibold"
+              >
+                <Plus className="size-4" />
+                Create a session
+              </Button>
+              <Button
+                onClick={() => setEntryMode("join")}
+                variant="outline"
+                className="w-full h-11 font-semibold"
+              >
+                <UserPlus className="size-4" />
+                Join a session
+              </Button>
+            </div>
+          ) : entryMode === "create" ? (
+            <div className="space-y-4">
+              <div className="flex items-center gap-1.5">
+                <Button variant="ghost" size="icon" className="size-7" onClick={handleBack} disabled={loading} aria-label="Back">
+                  <ArrowLeft className="size-4" />
+                </Button>
+                <h1 className="text-sm font-semibold">Create a session</h1>
+              </div>
+              {!providerLock && dataSourcePicker}
+              {!selectedProvider && !providerLock ? (
+                <CardDescription>Choose a data source to connect and start your session.</CardDescription>
+              ) : providerForm("create")}
+            </div>
           ) : (
             <div className="space-y-4">
-              {!providerLock && (
-                <div className="space-y-2">
-                  <label htmlFor="data-source" className="text-sm font-medium">Data source</label>
-                  <Select value={selectedProvider} onValueChange={(source) => {
-                    setSelectedProvider(source);
-                    setServerUrl("");
-                    setPassword("");
-                  }} disabled={loading}>
-                    <SelectTrigger id="data-source" className="w-full">
-                      <SelectValue placeholder="Choose a source" />
-                    </SelectTrigger>
-                    <SelectContent position="popper">
-                      <SelectItem value={ProviderType.JELLYFIN}>Jellyfin</SelectItem>
-                      <SelectItem value={ProviderType.LETTERBOXD}>Letterboxd watchlist</SelectItem>
-                      <SelectItem value={ProviderType.EMBY}>Emby</SelectItem>
-                      <SelectItem value={ProviderType.PLEX}>Plex</SelectItem>
-                      <SelectItem value={ProviderType.TMDB}>TMDB</SelectItem>
-                    </SelectContent>
-                  </Select>
+              <div className="flex items-center gap-1.5">
+                <Button variant="ghost" size="icon" className="size-7" onClick={handleBack} disabled={loading} aria-label="Back">
+                  <ArrowLeft className="size-4" />
+                </Button>
+                <h1 className="text-sm font-semibold">Join a session</h1>
+              </div>
+
+              {!sessionCodeParam && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="session-code" className="text-sm font-medium">Session code</Label>
+                  <Input
+                    id="session-code"
+                    value={guestSessionCode}
+                    placeholder="1234"
+                    onChange={(e) => setGuestSessionCode(e.target.value.toUpperCase())}
+                    className="bg-muted border-input font-mono tracking-widest uppercase"
+                    maxLength={4}
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                  />
                 </div>
               )}
 
-              {!selectedProvider ? null : isDisplayNameLogin ? (
-                <UniversalView
-                  isLetterboxd={isLetterboxd}
-                  providerLock={providerLock}
-                  watchlistUsername={watchlistUsername}
-                  setWatchlistUsername={setWatchlistUsername}
-                  tmdbToken={tmdbToken}
-                  setTmdbToken={setTmdbToken}
-                  username={username}
-                  setUsername={setUsername}
-                  loading={loading}
-                  handleLogin={handleLogin}
-                  isJoining={!!sessionCodeParam}
-                  avatarId={avatarId}
-                  onAvatarChange={setAvatarId}
+              <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/30 p-3">
+                <div className="space-y-0.5">
+                  <Label htmlFor="bring-data" className="text-sm font-medium">Bring my own data source</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Optional. Add your Jellyfin, Plex, Emby, Letterboxd or TMDB titles to the shared deck.
+                  </p>
+                </div>
+                <Switch
+                  id="bring-data"
+                  checked={bringData}
+                  onCheckedChange={setBringData}
+                  disabled={loading}
+                  className="mt-0.5 shrink-0"
                 />
-              ) : (
-                <AuthView
-                  provider={selectedProvider}
-                  providerLock={providerLock}
-                  serverUrl={serverUrl}
-                  setServerUrl={setServerUrl}
-                  serverUrlPlaceholder={serverUrlPlaceholder}
-                  username={username}
-                  setUsername={setUsername}
-                  password={password}
-                  setPassword={setPassword}
-                  guestName={guestName}
-                  setGuestName={setGuestName}
-                  guestSessionCode={guestSessionCode}
-                  setGuestSessionCode={setGuestSessionCode}
-                  loading={loading}
-                  handleLogin={handleLogin}
-                  handleGuestLogin={handleGuestLogin}
-                  startQuickConnect={startQuickConnect}
-                  qcCode={qcCode}
-                  copied={copied}
-                  copyToClipboard={copyToClipboard}
-                  setQcCode={setQcCode}
-                  sessionCodeParam={sessionCodeParam}
-                  hasQuickConnect={capabilities.hasQuickConnect}
-                  hidePasswordForm={passwordFormHidden({
-                    hidePasswordLogin,
-                    hasQuickConnect: capabilities.hasQuickConnect,
-                    provider: selectedProvider,
-                  })}
-                  isExperimental={providerLock ? capabilities.isExperimental : selectedProvider === ProviderType.EMBY}
-                  avatarId={avatarId}
-                  onAvatarChange={setAvatarId}
-                  activeTab={activeTab}
-                  setActiveTab={setActiveTab}
-                  startPlexPinAuth={startPlexPinAuth}
-                  plexPinCode={plexPinCode}
-                  setPlexPinCode={setPlexPinCode}
-                  plexAuthUrl={plexAuthUrl}
-                />
-              )}
+              </div>
 
+              {!bringData ? (
+                <form onSubmit={handleGuestLogin} className="space-y-3">
+                  <div className="flex justify-center pb-1">
+                    <ProfileAvatarPicker value={avatarId} onChange={setAvatarId} />
+                  </div>
+                  <CardDescription>Enter a display name to join the session</CardDescription>
+                  <Input
+                    placeholder="Display name"
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    className="bg-muted border-input"
+                    autoFocus
+                  />
+                  <Button
+                    type="submit"
+                    className="w-full font-semibold mt-2"
+                    disabled={loading || !guestName.trim() || effectiveJoinCode.length !== 4}
+                  >
+                    {loading ? "Joining..." : "Join session"}
+                  </Button>
+                  <p className="text-xs text-center text-muted-foreground">
+                    Joining without your own source swipes on the deck everyone brings.
+                  </p>
+                </form>
+              ) : (
+                <div className="space-y-4">
+                  {!providerLock && dataSourcePicker}
+                  {!selectedProvider && !providerLock ? (
+                    <CardDescription>Choose a data source to bring into the deck.</CardDescription>
+                  ) : providerForm("join")}
+                </div>
+              )}
             </div>
           )}
         </CardContent>

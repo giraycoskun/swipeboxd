@@ -11,10 +11,12 @@ import { deckCache, deckFiltersKey, filtersFingerprint } from "./deck-cache";
 import { HybridDeckService } from "./hybrid-deck-service";
 import { logger } from "@/lib/logger";
 import { getRuntimeConfig, getEffectiveCapabilities } from "@/lib/runtime-config";
-import { detailsIdFor, resolveItemSource } from "@/lib/providers/item-source";
+import { detailsIdFor, memberItemId, resolveItemSource } from "@/lib/providers/item-source";
 import { deckFetchKinds, deckModeOf, withDeckDefaults } from "@/lib/deck-mode";
 import { canServeContinuation, EPISODE_SHOW_LIMIT, episodeFetchLimit, excludeSwiped, orderEpisodes, seriesIdsFromNextUp, slicePage } from "@/lib/continue-deck";
 import { mapWithConcurrency } from "@/lib/concurrency";
+import { getSessionSources, resolveMediaRequest, type SessionSource } from "./session-sources";
+import { mergeSourceItems, sourceCatalogueKey, sourceListFingerprint } from "@/lib/union-deck";
 
 /**
  * How many items one deterministic deck build may pull from a library.
@@ -55,12 +57,6 @@ export class MediaService {
       ...hidden.map((h: any) => h.externalId)
     ]);
 
-    if (provider.getDeckPage) {
-      const pageSize = Number.isSafeInteger(limit) ? Math.min(50, Math.max(1, limit)) : 20;
-      const offset = Number.isSafeInteger(page) && page > 0 ? page * pageSize : 0;
-      return provider.getDeckPage(offset, pageSize, excludeIds, auth, searchTerm);
-    }
-
     const includedLibraries = await ConfigService.getIncludedLibraries();
 
     // Calculate effective offset to handle item shifting due to swipes
@@ -80,19 +76,60 @@ export class MediaService {
         : session.soloFilters;
     }
 
+    // The session's capabilities are the union of its sources: a Letterboxd member
+    // joining a Jellyfin host must not turn the shared deck films-only, or the two
+    // members would fetch different cards from the same session.
+    const sessionSources = session.sessionCode ? await getSessionSources(session) : [];
+    const providerHasSeries = getEffectiveCapabilities(activeProviderName).hasSeries
+      || sessionSources.some((source) => getEffectiveCapabilities(source.provider).hasSeries);
+
     // Fill in `deckMode`/`kinds`. A filter object that predates shows has neither;
     // on a provider with shows that means every kind, not films only. A session with
     // no filters at all gets the same deck — "no filter" is not "films only".
-    const providerHasSeries = getEffectiveCapabilities(activeProviderName).hasSeries;
     sessionFilters = sessionFilters
       ? withDeckDefaults(sessionFilters, providerHasSeries)
       : providerHasSeries
         ? ({ kinds: ["movie", "series"], deckMode: "mixed", genres: [] } as Filters)
         : null;
 
-    const { watchProviders, watchRegion } = await this.resolveWatchProviders(session, sessionFilters, auth, activeProviderName);
-    const hybrid = this.isHybridActive(activeProviderName, watchProviders);
+    const { watchProviders, watchRegion } = await this.resolveWatchProviders(session, sessionFilters, auth, activeProviderName, sessionSources);
     const defaultSort = activeProviderName === ProviderType.TMDB ? "Popular" : "Trending";
+
+    // A session whose members connected different sources gets the union deck:
+    // the host's source keeps bare ids, joined sources are namespaced, and the
+    // merged list is seeded-shuffled and cached like the hybrid path.
+    if (session.sessionCode && sessionSources.some((source) => !source.isPrimary)) {
+      const seed = session.sessionCode;
+      const deckMode = deckModeOf(sessionFilters);
+      if (deckMode === "continue" || deckMode === "episodes") {
+        return this.getUnionContinuationItems(sessionSources, excludeIds, page, limit, deckMode, seed);
+      }
+      const primaryProvider = sessionSources.find((source) => source.isPrimary)?.provider || activeProviderName;
+      const unionHybrid = this.isHybridActive(primaryProvider, watchProviders);
+      return this.getUnionItems({
+        session,
+        sources: sessionSources,
+        sessionFilters,
+        excludeIds,
+        includedLibraries,
+        watchProviders,
+        watchRegion,
+        page,
+        limit,
+        searchTerm,
+        auth,
+        hybrid: unionHybrid,
+        seed,
+      });
+    }
+
+    if (provider.getDeckPage) {
+      const pageSize = Number.isSafeInteger(limit) ? Math.min(50, Math.max(1, limit)) : 20;
+      const offset = Number.isSafeInteger(page) && page > 0 ? page * pageSize : 0;
+      return provider.getDeckPage(offset, pageSize, excludeIds, auth, searchTerm);
+    }
+
+    const hybrid = this.isHybridActive(activeProviderName, watchProviders);
 
     // 3. Handle Search
     if (searchTerm) {
@@ -196,6 +233,250 @@ export class MediaService {
   }
 
   /**
+   * Build/read the union deck for a session whose members connected their own
+   * sources. The full merged shortlist is seeded-shuffled and cached (like the
+   * hybrid path) because provider pagination cannot be merged page-by-page.
+   */
+  private static async getUnionItems(options: {
+    session: SessionData;
+    sources: SessionSource[];
+    sessionFilters: Filters | null;
+    excludeIds: Set<string>;
+    includedLibraries: string[];
+    watchProviders: string[] | undefined;
+    watchRegion: string;
+    page: number;
+    limit: number;
+    searchTerm?: string;
+    auth: any;
+    hybrid: boolean;
+    seed: string;
+  }): Promise<{ items: MediaItem[]; hasMore: boolean }> {
+    const {
+      session, sources, sessionFilters, excludeIds, includedLibraries,
+      watchProviders, watchRegion, page, limit, searchTerm, auth, hybrid, seed,
+    } = options;
+    const sessionCode = session.sessionCode as string;
+    const sourceFingerprint = sourceListFingerprint(sources);
+    const filterKey = deckFiltersKey(sessionFilters, {
+      libraries: includedLibraries,
+      genres: sessionFilters?.genres,
+      excludedGenres: sessionFilters?.excludedGenres,
+      yearRange: sessionFilters?.yearRange,
+      officialRatings: sessionFilters?.officialRatings,
+      excludedOfficialRatings: sessionFilters?.excludedOfficialRatings,
+      minCommunityRating: sessionFilters?.minCommunityRating,
+      runtimeRange: sessionFilters?.runtimeRange,
+      watchProviders,
+      watchRegion,
+      themes: sessionFilters?.themes,
+      excludedThemes: sessionFilters?.excludedThemes,
+      tmdbLanguages: sessionFilters?.tmdbLanguages,
+      unplayedOnly: sessionFilters?.unplayedOnly,
+      sources: sourceFingerprint,
+    });
+    const filtersHash = filtersFingerprint(filterKey);
+    let cached = deckCache.getCachedDeck(sessionCode, "union", filterKey);
+
+    if (!cached) {
+      const allItems = await this.fetchUnionItems({
+        sources, sessionFilters, includedLibraries, watchProviders, watchRegion, auth, hybrid,
+      });
+      let filtered = this.applyClientFilters(
+        allItems.filter((item): item is MediaItem => item != null && item.Id != null),
+        sessionFilters
+      );
+      filtered = this.filterBySeriesStatus(filtered, sessionFilters);
+      filtered = shuffleWithSeed(filtered, `${seed}:${filtersHash}`);
+
+      const orderedIds: string[] = [];
+      const itemsById = new Map<string, MediaItem>();
+      for (const item of filtered) {
+        if (!item?.Id || itemsById.has(item.Id)) continue;
+        orderedIds.push(item.Id);
+        itemsById.set(item.Id, item);
+      }
+      deckCache.setCachedDeck(sessionCode, "union", filterKey, orderedIds, itemsById);
+      cached = { orderedIds, itemsById };
+      logger.info(`Union deck built for ${sessionCode}: ${sources.length} sources -> ${orderedIds.length} items`);
+    }
+
+    if (searchTerm) {
+      const query = searchTerm.trim().toLowerCase();
+      const matches = cached.orderedIds
+        .map((id) => cached!.itemsById.get(id))
+        .filter((item): item is MediaItem => !!item && item.Name.toLowerCase().includes(query));
+      const size = Math.min(50, Math.max(1, Number.isFinite(limit) ? limit : 20));
+      return { items: matches.slice(0, size), hasMore: false };
+    }
+
+    const result = deckCache.getPaginatedItems(sessionCode, "union", filterKey, excludeIds, page, limit);
+    if (!result) return { items: [], hasMore: false };
+
+    if (result.items.length > 0) {
+      const first = result.items[0];
+      try {
+        const resolved = await resolveMediaRequest(session, first.Id);
+        first.BlurDataURL = await resolved.provider.getBlurDataUrl(resolved.detailsId, "Primary", resolved.auth);
+      } catch (error) {
+        logger.warn("Could not load blur data for the first union card", error);
+      }
+    }
+
+    return { items: result.items, hasMore: result.hasMore };
+  }
+
+  private static async fetchUnionItems(options: {
+    sources: SessionSource[];
+    sessionFilters: Filters | null;
+    includedLibraries: string[];
+    watchProviders: string[] | undefined;
+    watchRegion: string;
+    auth: any;
+    hybrid: boolean;
+  }): Promise<MediaItem[]> {
+    const { sources, sessionFilters, includedLibraries, watchProviders, watchRegion, auth, hybrid } = options;
+
+    // Fetch each distinct catalogue once. Host first so its source keeps bare ids;
+    // members who connect the same server/watchlist/catalog add no second copy.
+    const ordered = [...sources].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+    const entries: SessionSource[] = [];
+    const seenCatalogues = new Set<string>();
+    for (const source of ordered) {
+      const key = sourceCatalogueKey(source);
+      if (seenCatalogues.has(key)) continue;
+      seenCatalogues.add(key);
+      entries.push(source);
+    }
+
+    const fetched = await mapWithConcurrency(entries, 3, async (source) => {
+      try {
+        const provider = getMediaProvider(source.provider);
+        const items = await this.fetchAllItemsForDeck(
+          provider,
+          source.auth,
+          source.isPrimary ? includedLibraries : [],
+          sessionFilters,
+          watchProviders,
+          watchRegion,
+          false
+        );
+        return { source, items };
+      } catch (error) {
+        logger.error(`Error fetching union source ${source.provider} (${source.memberName}):`, error);
+        return { source, items: [] as MediaItem[] };
+      }
+    });
+
+    const library = mergeSourceItems(
+      fetched.map(({ source, items }) => ({
+        memberId: source.memberId,
+        memberName: source.memberName,
+        provider: source.provider,
+        isPrimary: source.isPrimary,
+        items,
+      })),
+      sessionFilters?.kinds
+    );
+
+    if (hybrid) {
+      const primary = sources.find((source) => source.isPrimary);
+      const previousInLibrary = new Map(library.map((item) => [item.Id, item.InLibrary]));
+      const merged = await HybridDeckService.fetchAllHybridItems({
+        tmdbProvider: getMediaProvider(ProviderType.TMDB),
+        auth: primary?.auth ?? auth,
+        sessionFilters,
+        watchProviders: watchProviders || [],
+        watchRegion,
+        fetchLibraryItems: async () => library,
+      });
+      // Hybrid marks every "library" item InLibrary; restore joined sources' own flag.
+      for (const item of merged) {
+        if (previousInLibrary.has(item.Id)) item.InLibrary = previousInLibrary.get(item.Id);
+      }
+      return merged;
+    }
+
+    return library;
+  }
+
+  private static async getUnionContinuationItems(
+    sources: SessionSource[],
+    excludeIds: Set<string>,
+    page: number,
+    limit: number,
+    mode: "continue" | "episodes",
+    seed: string
+  ): Promise<{ items: MediaItem[]; hasMore: boolean }> {
+    const entries: SessionSource[] = [];
+    const seenCatalogues = new Set<string>();
+    for (const source of [...sources].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary))) {
+      const key = sourceCatalogueKey(source);
+      if (seenCatalogues.has(key)) continue;
+      seenCatalogues.add(key);
+      entries.push(source);
+    }
+
+    if (mode === "continue") {
+      const lists = await Promise.all(entries.map(async (source) => {
+        const provider = getMediaProvider(source.provider);
+        if (!provider.getNextUp || !canServeContinuation(mode, provider.capabilities ?? {})) return [] as MediaItem[];
+        try {
+          const items = await provider.getNextUp(source.auth, Math.max(limit * 2, 24));
+          return items.map((item) => (source.isPrimary ? item : {
+            ...item,
+            Id: memberItemId(source.memberId, item.Id),
+            SeriesId: item.SeriesId ? memberItemId(source.memberId, item.SeriesId) : undefined,
+          }));
+        } catch (error) {
+          logger.error(`Error fetching next-up from ${source.provider}:`, error);
+          return [] as MediaItem[];
+        }
+      }));
+      const merged: MediaItem[] = [];
+      const max = Math.max(0, ...lists.map((list) => list.length));
+      for (let i = 0; i < max; i++) {
+        for (const list of lists) if (list[i]) merged.push(list[i]);
+      }
+      return slicePage(excludeSwiped(merged, excludeIds), page, limit);
+    }
+
+    const episodeLists = await Promise.all(entries.map(async (source) => {
+      const provider = getMediaProvider(source.provider);
+      if (!provider.getNextUp || !provider.getChildren || !canServeContinuation(mode, provider.capabilities ?? {})) {
+        return [] as MediaItem[];
+      }
+      try {
+        const nextUp = await provider.getNextUp(source.auth, Math.max(limit * 2, 24));
+        const visible = excludeSwiped(nextUp, excludeIds);
+        const shows = seriesIdsFromNextUp(visible, EPISODE_SHOW_LIMIT);
+        const perShow = episodeFetchLimit(limit);
+        const batches = await mapWithConcurrency(shows, 2, async (seriesId) => {
+          try {
+            const episodes = await provider.getChildren!(seriesId, "episode", source.auth, {
+              unwatchedOnly: true,
+              limit: perShow,
+            });
+            return episodes.map((episode) => (source.isPrimary ? episode : {
+              ...episode,
+              Id: memberItemId(source.memberId, episode.Id),
+              SeriesId: episode.SeriesId ? memberItemId(source.memberId, episode.SeriesId) : undefined,
+            }));
+          } catch {
+            return [] as MediaItem[];
+          }
+        });
+        return batches.flat();
+      } catch (error) {
+        logger.error(`Error fetching episodes from ${source.provider}:`, error);
+        return [] as MediaItem[];
+      }
+    }));
+
+    return slicePage(orderEpisodes(episodeLists.flat(), excludeIds, `${seed}:episodes`), page, limit);
+  }
+
+  /**
    * Hybrid deck = library provider (Jellyfin) + TMDB streaming catalogs.
    * Capable when the instance has a TMDB token; active once the user/session
    * has at least one streaming service selected.
@@ -209,12 +490,22 @@ export class MediaService {
     return this.isHybridCapable(providerName) && !!watchProviders?.length;
   }
 
-  private static async resolveWatchProviders(session: SessionData, sessionFilters: Filters | null, auth: any, activeProviderName: string) {
+  private static async resolveWatchProviders(
+    session: SessionData,
+    sessionFilters: Filters | null,
+    auth: any,
+    activeProviderName: string,
+    sessionSources: SessionSource[] = []
+  ) {
     let watchProviders = sessionFilters?.watchProviders;
     const { tmdbDefaultRegion } = getRuntimeConfig();
     let watchRegion = sessionFilters?.watchRegion || auth.watchRegion || tmdbDefaultRegion;
 
-    if (session.sessionCode && (activeProviderName === ProviderType.TMDB || this.isHybridCapable(activeProviderName))) {
+    const sessionCanMergeStreaming = activeProviderName === ProviderType.TMDB
+      || this.isHybridCapable(activeProviderName)
+      || sessionSources.some((source) => source.provider === ProviderType.TMDB || this.isHybridCapable(source.provider));
+
+    if (session.sessionCode && sessionCanMergeStreaming) {
       const accumulated = new Set<string>();
       const sessionMembersList = await db.query.sessionMembers.findMany({
         where: eq(sessionMembers.sessionCode, session.sessionCode)
@@ -545,6 +836,35 @@ export class MediaService {
       return this.fetchAllPlexItems(provider, auth, includedLibraries, sessionFilters);
     } else if (providerName === ProviderType.TMDB) {
       return this.fetchAllTMDBItems(provider, auth, sessionFilters, watchProviders, watchRegion);
+    } else if (providerName === ProviderType.LETTERBOXD) {
+      return this.fetchAllLetterboxdItems(provider, auth);
+    }
+
+    return allItems;
+  }
+
+  private static async fetchAllLetterboxdItems(provider: any, auth: any): Promise<MediaItem[]> {
+    const allItems: MediaItem[] = [];
+    const seen = new Set<string>();
+    const pageSize = 50;
+    let offset = 0;
+
+    while (allItems.length < DECK_SHORTLIST) {
+      try {
+        const page = await provider.getDeckPage(offset, pageSize, new Set(), auth);
+        const pageItems: MediaItem[] = page.items ?? [];
+        for (const item of pageItems) {
+          if (item?.Id && !seen.has(item.Id)) {
+            seen.add(item.Id);
+            allItems.push(item);
+          }
+        }
+        if (!page.hasMore || pageItems.length === 0) break;
+        offset += pageSize;
+      } catch (error) {
+        logger.error("Error fetching Letterboxd items for deck:", error);
+        break;
+      }
     }
 
     return allItems;
